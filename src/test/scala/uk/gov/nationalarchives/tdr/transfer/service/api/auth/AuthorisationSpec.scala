@@ -64,13 +64,13 @@ class AuthorisationSpec extends BaseSpec with TableDrivenPropertyChecks {
 
           if (expectedErrorMessage.nonEmpty) {
             val ex = intercept[AuthorisationError] {
-              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId), Some(sourceSystem), Load)).unsafeRunSync()
+              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId).toSet, Some(sourceSystem), Load)).unsafeRunSync()
             }
             ex.message should include(expectedErrorMessage.get)
             ex.getClass shouldBe classOf[AuthorisationError]
           } else {
             noException shouldBe thrownBy {
-              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId), Some(sourceSystem), Load)).unsafeRunSync()
+              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId).toSet, Some(sourceSystem), Load)).unsafeRunSync()
             }
           }
         }
@@ -98,13 +98,13 @@ class AuthorisationSpec extends BaseSpec with TableDrivenPropertyChecks {
 
           if (expectedErrorMessage.nonEmpty) {
             val ex = intercept[AuthorisationError] {
-              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId), None, Errors)).unsafeRunSync()
+              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId).toSet, None, Errors)).unsafeRunSync()
             }
             ex.message should include(expectedErrorMessage.get)
             ex.getClass shouldBe classOf[AuthorisationError]
           } else {
             noException shouldBe thrownBy {
-              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId), None, Errors)).unsafeRunSync()
+              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId).toSet, None, Errors)).unsafeRunSync()
             }
           }
         }

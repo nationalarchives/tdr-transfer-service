@@ -29,10 +29,6 @@ class TransferManagement(client: GraphQLClient[query.Data, query.Variables], mes
           case error: HttpException if error.response.code == StatusCode.Forbidden =>
             AuthorisationError(s"User ${token.userId} does not have access to consignment: $consignmentId")
         }
-        _ <-
-          if (response.errors.exists(_.isInstanceOf[NotAuthorisedError]))
-            IO.raiseError(AuthorisationError(s"User ${token.userId} does not have access to consignment: $consignmentId"))
-          else IO.raiseWhen(response.errors.nonEmpty)(new RuntimeException(s"Failed to retrieve consignment $consignmentId: ${response.errors.map(_.message).mkString(", ")}"))
         data <- IO.fromOption(response.data)(new RuntimeException(s"Failed to retrieve consignment: $consignmentId"))
         consignment <- IO.fromOption(data.getConsignment)(new RuntimeException(s"Consignment not found: $consignmentId"))
         _ <- IO.raiseWhen(!token.transferServiceRoles.contains("transfer_management") && consignment.userid != token.userId)(

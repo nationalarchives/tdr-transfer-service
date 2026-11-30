@@ -5,5 +5,6 @@ object Common {
     type TransferFunction = Value
     val Errors: Value = Value("errors")
     val Load: Value = Value("load")
+    val Management: Value = Value("management")
   }
 }
