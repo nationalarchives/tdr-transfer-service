@@ -1,6 +1,7 @@
 package uk.gov.nationalarchives.tdr.transfer.service.api.auth
 
 import cats.effect.IO
+import cats.implicits.toFoldableOps
 import graphql.codegen.GetConsignment.{getConsignment => gc}
 import uk.gov.nationalarchives.tdr.GraphQLClient
 import uk.gov.nationalarchives.tdr.common.utils.authorisation.{Allow, ConsignmentAuthorisation, ConsignmentAuthorisationInput, Deny}
@@ -9,8 +10,7 @@ import uk.gov.nationalarchives.tdr.transfer.service.ApplicationConfig.{ErrorMess
 import uk.gov.nationalarchives.tdr.transfer.service.api.TransferServiceServer.backend
 import uk.gov.nationalarchives.tdr.transfer.service.api.auth.Authorisation.AuthorisationInput
 import uk.gov.nationalarchives.tdr.transfer.service.api.errors.AuthorisationError
-import uk.gov.nationalarchives.tdr.transfer.service.api.model.Common.TransferFunction
-import uk.gov.nationalarchives.tdr.transfer.service.api.model.Common.TransferFunction.{Load, TransferFunction, Errors}
+import uk.gov.nationalarchives.tdr.transfer.service.api.model.Common.TransferFunction.{Errors, Load, Management, TransferFunction}
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.SourceSystem.SourceSystemEnum.{SharePoint, SourceSystem}
 
 import java.util.UUID
@@ -33,20 +33,26 @@ class Authorisation(
     featureAccessControls.transferErrors
   }
 
-  private def validateUserConsignmentAccess(token: Token, transferId: Option[UUID]): IO[Unit] =
-    transferId.fold(IO.unit) { id =>
-      authorisationModule
-        .hasAccess(ConsignmentAuthorisationInput(id, token))
-        .flatMap {
-          case Allow => IO.unit
-          case Deny  =>
-            IO.raiseError(
-              AuthorisationError(
-                s"User ${token.userId} ${errorMessagePatterns.consignmentAccessDenied}: $id"
+  private def validateUserConsignmentAccess(token: Token, transferIds: Set[UUID]): IO[Unit] = {
+    // Enforce limit on number of requests at a time
+    if (transferIds.size > 10)
+      IO.raiseError(new IllegalArgumentException("A maximum of 10 transfer IDs is allowed"))
+    else
+      // Fail on the first consignment that doesn't have access
+      transferIds.toList.traverse_ { id =>
+        authorisationModule
+          .hasAccess(ConsignmentAuthorisationInput(id, token))
+          .flatMap {
+            case Allow => IO.unit
+            case Deny  =>
+              IO.raiseError(
+                AuthorisationError(
+                  s"User ${token.userId} ${errorMessagePatterns.consignmentAccessDenied}: $id"
+                )
               )
-            )
-        }
-    }
+          }
+      }
+  }
 
   private def featureAccess(token: Token, transferFunction: TransferFunction, sourceSystem: Option[SourceSystem]): IO[Unit] = {
     val errorMessage = s"User ${token.userId} ${errorMessagePatterns.functionAccessDenied}: $transferFunction"
@@ -57,14 +63,15 @@ class Authorisation(
       case Errors =>
         if (transferErrorsAccessDenied()) { IO.raiseError(AuthorisationError(errorMessage)) }
         else IO.unit
-      case _ =>
-        IO.raiseError(AuthorisationError(errorMessage))
+      // Add Feature Access Control if needed
+      case Management => IO.unit
+      case _          => IO.raiseError(AuthorisationError(errorMessage))
     }
   }
 
   def endpointAuthorisation(input: AuthorisationInput): IO[Unit] = {
     val token = input.authenticatedToken
-    featureAccess(token, input.transferFunction, input.sourceSystem) *> validateUserConsignmentAccess(token, input.transferId)
+    featureAccess(token, input.transferFunction, input.sourceSystem) *> validateUserConsignmentAccess(token, input.transferIds)
   }
 }
 
@@ -76,7 +83,7 @@ object Authorisation {
 
   case class AuthorisationInput(
       authenticatedToken: Token,
-      transferId: Option[UUID],
+      transferIds: Set[UUID] = Set(),
       sourceSystem: Option[SourceSystem],
       transferFunction: TransferFunction
   )

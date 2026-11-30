@@ -16,12 +16,13 @@ import org.typelevel.ci.CIString
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.{SeriesType, UploadType}
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusValues.CompletedValue
 import uk.gov.nationalarchives.tdr.schema.generated.ExcludedFilenames
-import uk.gov.nationalarchives.tdr.transfer.service.TestUtils.{invalidToken, userId, validUserToken}
+import uk.gov.nationalarchives.tdr.transfer.service.TestUtils.{invalidToken, userId, validClientToken, validUserToken}
 import uk.gov.nationalarchives.tdr.transfer.service.TransportLayerSecurity
 import uk.gov.nationalarchives.tdr.transfer.service.api.auth.Authorisation
 import uk.gov.nationalarchives.tdr.transfer.service.api.auth.Authorisation.AuthorisationInput
-import uk.gov.nationalarchives.tdr.transfer.service.api.controllers.{LoadController, TransferErrorsController}
-import uk.gov.nationalarchives.tdr.transfer.service.api.errors.AuthenticationError
+import uk.gov.nationalarchives.tdr.transfer.service.api.controllers.{LoadController, TransferErrorsController, TransferManagementController}
+import uk.gov.nationalarchives.tdr.transfer.service.api.errors.{AuthenticationError, AuthorisationError}
+import uk.gov.nationalarchives.tdr.transfer.service.api.model.Common.TransferFunction.Management
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.LoadModel._
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.SourceSystem.SourceSystemEnum
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.TransferErrorResultsModel.TransferErrorsResults
@@ -29,6 +30,8 @@ import uk.gov.nationalarchives.tdr.transfer.service.services.ExternalServicesSpe
 import uk.gov.nationalarchives.tdr.transfer.service.services.dataload.{DataLoadConfiguration, DataLoadInitiation, DataLoadProcessor}
 import uk.gov.nationalarchives.tdr.transfer.service.services.errors.TransferErrors
 import uk.gov.nationalarchives.tdr.transfer.service.services.errors.TransferErrors.TransferErrorsInput
+import uk.gov.nationalarchives.tdr.transfer.service.services.management.TransferManagement
+import uk.gov.nationalarchives.tdr.transfer.service.services.management.TransferManagement.TransferManagementInput
 
 import java.io.IOException
 import java.net.URI
@@ -44,6 +47,40 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
   private val invalidTokenExpectedResponse = Json.obj(
     "message" := "Invalid token issuer. Expected 'http://localhost:8000/auth/realms/tdr'"
   )
+
+  private def managementRequest(body: String): Request[IO] =
+    Request[IO](Method.POST, uri"/admin/transfer/management/ingest-complete")
+      .withEntity(body)
+      .putHeaders(
+        Header.Raw(CIString("Authorization"), validClientToken(role = "transfer_management").toString),
+        Header.Raw(CIString("Content-Type"), "application/json")
+      )
+
+  "'transfer management' endpoint" should "authorise and process UUID transfer IDs" in {
+    val service = mock[TransferManagement]
+    val auth = mock[Authorisation]
+    when(auth.endpointAuthorisation(any[AuthorisationInput])).thenReturn(IO.unit)
+    when(service.result(any[TransferManagementInput])).thenReturn(IO.pure(Right(())))
+    val routes = new TransferManagementController(service, auth).routes.orNotFound
+    routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync().status shouldBe Status.Ok
+    val authInput = org.mockito.ArgumentCaptor.forClass(classOf[AuthorisationInput])
+    verify(auth).endpointAuthorisation(authInput.capture())
+    authInput.getValue.transferIds shouldBe Set(UUID.fromString(transferId))
+    authInput.getValue.transferFunction shouldBe Management
+    val serviceInput = org.mockito.ArgumentCaptor.forClass(classOf[TransferManagementInput])
+    verify(service).result(serviceInput.capture())
+    serviceInput.getValue.transferIds shouldBe List(UUID.fromString(transferId))
+  }
+
+  it should "reject reference strings and prevent processing when authorisation fails" in {
+    val service = mock[TransferManagement]
+    val auth = mock[Authorisation]
+    when(auth.endpointAuthorisation(any[AuthorisationInput])).thenReturn(IO.raiseError(AuthorisationError("Access denied")))
+    val routes = new TransferManagementController(service, auth).routes.orNotFound
+    routes(managementRequest("""["TDR-2025-ABCD"]""")).unsafeRunSync().status shouldBe Status.BadRequest
+    routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync().status shouldBe Status.Forbidden
+    verify(service, never).result(any[TransferManagementInput])
+  }
 
   "'healthcheck' endpoint" should "return 200 if server running" in {
     val getHealthCheck = Request[IO](Method.GET, uri"/healthcheck")
