@@ -61,12 +61,12 @@ class GraphQlApiService(
   }
 
   def getConsignmentExport(token: Token, transferId: UUID): IO[exportQuery.GetConsignment] = {
-      for {
-        response <- blockingFutureToIO(getConsignmentForExportClient.getResult(token.bearerAccessToken, exportQuery.document, Some(exportQuery.Variables(transferId))))
-        data <- IO.fromOption(response.data)(new RuntimeException(s"Failed to retrieve consignment: $transferId"))
-        consignment <- IO.fromOption(data.getConsignment)(new RuntimeException(s"Consignment not found: $transferId"))
-      } yield consignment
-    }
+    for {
+      response <- blockingFutureToIO(getConsignmentForExportClient.getResult(token.bearerAccessToken, exportQuery.document, Some(exportQuery.Variables(transferId))))
+      data <- IO.fromOption(response.data)(new RuntimeException(s"Failed to retrieve consignment: $transferId"))
+      consignment <- IO.fromOption(data.getConsignment)(new RuntimeException(s"Consignment not found: $transferId"))
+    } yield consignment
+  }
 
   def consignments(currentCursor: Option[String], consignmentFilters: ConsignmentFilters, token: Token): IO[Consignments] = {
     for {
