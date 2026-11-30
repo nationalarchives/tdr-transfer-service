@@ -5,7 +5,7 @@ import cats.implicits._
 import org.typelevel.log4cats.SelfAwareStructuredLogger
 import uk.gov.nationalarchives.tdr.keycloak.Token
 import uk.gov.nationalarchives.tdr.transfer.service.ApplicationConfig.appConfig
-import uk.gov.nationalarchives.tdr.transfer.service.api.errors.{AuthorisationError, BackendError}
+import uk.gov.nationalarchives.tdr.transfer.service.api.errors.BackendError
 import uk.gov.nationalarchives.tdr.transfer.service.services.{BaseService, GraphQlApiService, S3Service}
 import uk.gov.nationalarchives.tdr.transfer.service.services.management.TransferManagement.TransferManagementInput
 import uk.gov.nationalarchives.tdr.transfer.service.services.notifications.Messages
@@ -21,10 +21,7 @@ class TransferManagement(graphQlApiService: GraphQlApiService, messages: Message
     val token = input.token
     def assets(transferId: UUID): IO[ConsignmentAssets] =
       for {
-        consignment <- graphQlApiService.getConsignmentForTransferManagement(token, transferId)
-        _ <- IO.raiseWhen(!token.transferServiceRoles.contains("transfer_management") && consignment.userid != token.userId)(
-          AuthorisationError(s"User ${token.userId} does not own consignment: $transferId")
-        )
+        consignment <- graphQlApiService.getConsignmentExport(token, transferId)
         assetIds <- consignment.files.filter(_.fileType.contains("File")).traverse { file =>
           file.fileMetadata.find(_.name == "AssetId") match {
             case Some(metadata) => IO(UUID.fromString(metadata.value))

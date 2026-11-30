@@ -112,7 +112,7 @@ class AuthorisationSpec extends BaseSpec with TableDrivenPropertyChecks {
         }
   }
 
-  "management authorisation" should "check access for users without the management role" in {
+  "management authorisation" should "check access for users without the data load access role" in {
     val auth = mock[ConsignmentAuthorisation]
     val token = mock[Token]
     when(token.transferServiceRoles).thenReturn(Set.empty)
@@ -125,10 +125,10 @@ class AuthorisationSpec extends BaseSpec with TableDrivenPropertyChecks {
     verify(auth).hasAccess(any[ConsignmentAuthorisationInput])
   }
 
-  it should "check every transfer ID for a caller with the management role" in {
+  it should "check every transfer ID for a caller with the data load access role" in {
     val auth = mock[ConsignmentAuthorisation]
     val token = mock[Token]
-    when(token.transferServiceRoles).thenReturn(Set("transfer_management"))
+    when(token.transferServiceRoles).thenReturn(Set("data_load_access"))
     when(auth.hasAccess(any[ConsignmentAuthorisationInput])).thenReturn(IO.pure(Allow))
     val service = new Authorisation(auth, mockFeatureAccessControls, mockErrorMessagePatterns)
     val ids = (1 to 10).map(_ => UUID.randomUUID()).toSet
@@ -141,7 +141,7 @@ class AuthorisationSpec extends BaseSpec with TableDrivenPropertyChecks {
   it should "enforce the transfer ID limit before checking access" in {
     val auth = mock[ConsignmentAuthorisation]
     val token = mock[Token]
-    when(token.transferServiceRoles).thenReturn(Set("transfer_management"))
+    when(token.transferServiceRoles).thenReturn(Set("data_load_access"))
     val service = new Authorisation(auth, mockFeatureAccessControls, mockErrorMessagePatterns)
     val ids = (1 to 11).map(_ => UUID.randomUUID()).toSet
     intercept[IllegalArgumentException] {

@@ -46,7 +46,7 @@ class TransferManagementSpec extends BaseSpec {
   }
 
   private def stubResponses(responses: query.GetConsignment*): Unit =
-    when(client.getConsignmentForTransferManagement(any[Token], any[UUID]))
+    when(client.getConsignmentExport(any[Token], any[UUID]))
       .thenReturn(IO.pure(responses.head), responses.tail.map(IO.pure): _*)
 
   override def beforeEach(): Unit = {
@@ -67,17 +67,17 @@ class TransferManagementSpec extends BaseSpec {
     verify(s3).tagBagitPackage(bucket, "TDR-2025-TEST")
   }
 
-  it should "allow a transfer management administrator to operate on another user's consignment" in {
-    when(token.transferServiceRoles).thenReturn(Set("transfer_management"))
+  it should "process an authorised consignment owned by another user" in {
+    when(token.transferServiceRoles).thenReturn(Set("data_load_access"))
     stubResponses(consignment(UUID.randomUUID()))
     new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(first))).unsafeRunSync() shouldBe Right(())
     verify(messages).sendIngestCompleteMessage(asset)
   }
 
-  it should "authorise every consignment before sending any messages" in {
-    val secondData = consignment(UUID.randomUUID())
-    when(secondData.consignmentReference).thenReturn("TDR-2025-SECOND")
-    stubResponses(consignment(owner), secondData)
+  it should "retrieve every consignment before sending any messages" in {
+    val firstData = consignment(owner)
+    when(client.getConsignmentExport(any[Token], any[UUID]))
+      .thenReturn(IO.pure(firstData), IO.raiseError(AuthorisationError("Access denied")))
     intercept[AuthorisationError] {
       new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(first, second))).unsafeRunSync()
     }
@@ -86,7 +86,7 @@ class TransferManagementSpec extends BaseSpec {
   }
 
   it should "reject a GraphQL authorisation error even when data is returned" in {
-    when(client.getConsignmentForTransferManagement(any[Token], any[UUID])).thenReturn(IO.raiseError(AuthorisationError("Access denied")))
+    when(client.getConsignmentExport(any[Token], any[UUID])).thenReturn(IO.raiseError(AuthorisationError("Access denied")))
     intercept[AuthorisationError] {
       new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(first))).unsafeRunSync()
     }

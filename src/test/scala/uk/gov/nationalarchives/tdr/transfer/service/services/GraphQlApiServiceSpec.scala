@@ -32,8 +32,6 @@ import graphql.codegen.GetConsignments.getConsignments.Consignments.Edges.Node
 import graphql.codegen.GetConsignments.getConsignments.Consignments.{Edges, PageInfo}
 import graphql.codegen.GetConsignments.{getConsignments => gcs}
 import org.mockito.scalatest.ResetMocksAfterEachTest
-import uk.gov.nationalarchives.tdr.error.NotAuthorisedError
-import uk.gov.nationalarchives.tdr.transfer.service.api.errors.AuthorisationError
 
 import java.util.UUID
 import scala.concurrent.Future
@@ -287,26 +285,12 @@ class GraphQlApiServiceSpec extends BaseSpec with ResetMocksAfterEachTest {
         any[ClassTag[Identity[_]]]
       )
     ).thenReturn(Future.successful(GraphQlResponse(Some(data), Nil)))
-    createService().getConsignmentForTransferManagement(mockKeycloakToken, id).unsafeRunSync() shouldBe consignment
+    createService().getConsignmentExport(mockKeycloakToken, id).unsafeRunSync() shouldBe consignment
     verify(exportClient).getResult[Identity](
       any[BearerAccessToken],
       org.mockito.ArgumentMatchers.eq(exportQuery.document),
       org.mockito.ArgumentMatchers.eq(Some(exportQuery.Variables(id)))
     )(any[SttpBackend[Identity, Any]], any[ClassTag[Identity[_]]])
-  }
-
-  it should "reject a GraphQL authorisation error even with partial data" in {
-    val consignment = mock[exportQuery.GetConsignment]
-    val error = mock[NotAuthorisedError]
-    when(
-      exportClient.getResult[Identity](any[BearerAccessToken], any[Document], any[Option[exportQuery.Variables]])(
-        any[SttpBackend[Identity, Any]],
-        any[ClassTag[Identity[_]]]
-      )
-    ).thenReturn(Future.successful(GraphQlResponse(Some(exportQuery.Data(Some(consignment))), List(error))))
-    intercept[AuthorisationError] {
-      createService().getConsignmentForTransferManagement(mockKeycloakToken, UUID.fromString(consignmentId)).unsafeRunSync()
-    }
   }
 
   it should "decode file metadata from the GraphQL response" in {
@@ -345,7 +329,7 @@ class GraphQlApiServiceSpec extends BaseSpec with ResetMocksAfterEachTest {
         consignmentsClient,
         client
       )
-      val consignment = service.getConsignmentForTransferManagement(token, id).unsafeRunSync()
+      val consignment = service.getConsignmentExport(token, id).unsafeRunSync()
       consignment.userid shouldBe owner
       consignment.consignmentReference shouldBe "TDR-123"
       consignment.files.head.fileMetadata.head.value shouldBe assetId.toString

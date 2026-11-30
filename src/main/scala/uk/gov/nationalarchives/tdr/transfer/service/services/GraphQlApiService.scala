@@ -60,20 +60,13 @@ class GraphQlApiService(
     } yield consignmentData.getConsignment.get
   }
 
-  def getConsignmentForTransferManagement(token: Token, transferId: UUID): IO[exportQuery.GetConsignment] = {
-    for {
-      response <- blockingFutureToIO(getConsignmentForExportClient.getResult(token.bearerAccessToken, exportQuery.document, Some(exportQuery.Variables(transferId)))).adaptError {
-        case error: HttpException if error.response.code == StatusCode.Forbidden =>
-          AuthorisationError(s"User ${token.userId} does not have access to consignment: $transferId")
-      }
-      _ <-
-        if (response.errors.exists(_.isInstanceOf[NotAuthorisedError]))
-          IO.raiseError(AuthorisationError(s"User ${token.userId} does not have access to consignment: $transferId"))
-        else IO.raiseWhen(response.errors.nonEmpty)(new RuntimeException(s"Failed to retrieve consignment $transferId: ${response.errors.map(_.message).mkString(", ")}"))
-      data <- IO.fromOption(response.data)(new RuntimeException(s"Failed to retrieve consignment: $transferId"))
-      consignment <- IO.fromOption(data.getConsignment)(new RuntimeException(s"Consignment not found: $transferId"))
-    } yield consignment
-  }
+  def getConsignmentExport(token: Token, transferId: UUID): IO[exportQuery.GetConsignment] = {
+      for {
+        response <- blockingFutureToIO(getConsignmentForExportClient.getResult(token.bearerAccessToken, exportQuery.document, Some(exportQuery.Variables(transferId))))
+        data <- IO.fromOption(response.data)(new RuntimeException(s"Failed to retrieve consignment: $transferId"))
+        consignment <- IO.fromOption(data.getConsignment)(new RuntimeException(s"Consignment not found: $transferId"))
+      } yield consignment
+    }
 
   def consignments(currentCursor: Option[String], consignmentFilters: ConsignmentFilters, token: Token): IO[Consignments] = {
     for {

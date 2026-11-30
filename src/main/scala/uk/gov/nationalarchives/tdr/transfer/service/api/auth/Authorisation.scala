@@ -34,11 +34,9 @@ class Authorisation(
   }
 
   private def validateUserConsignmentAccess(token: Token, transferIds: Set[UUID]): IO[Unit] = {
-    // Enforce limit on number of requests at a time
     if (transferIds.size > 10)
       IO.raiseError(new IllegalArgumentException("A maximum of 10 transfer IDs is allowed"))
     else
-      // Fail on the first consignment that doesn't have access
       transferIds.toList.traverse_ { id =>
         authorisationModule
           .hasAccess(ConsignmentAuthorisationInput(id, token))
@@ -63,7 +61,6 @@ class Authorisation(
       case Errors =>
         if (transferErrorsAccessDenied()) { IO.raiseError(AuthorisationError(errorMessage)) }
         else IO.unit
-      // Add Feature Access Control if needed
       case Management => IO.unit
       case _          => IO.raiseError(AuthorisationError(errorMessage))
     }

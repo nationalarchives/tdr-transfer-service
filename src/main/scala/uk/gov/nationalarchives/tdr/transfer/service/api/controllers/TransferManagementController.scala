@@ -29,7 +29,7 @@ class TransferManagementController(management: TransferManagement, authorisation
 
   override val routes: HttpRoutes[IO] = routesWithAuthorisation(
     ingestCompleteEndpoint,
-    (ac: AuthenticatedContext, transferIds: List[UUID]) => authorisationFunc(AuthorisationInput(ac.token, transferIds.toSet, None, Management)),
+    (ac: AuthenticatedContext, input: IngestCompleteEndpointInput) => authorisationFunc(AuthorisationInput(ac.token, input.toSet, None, Management)),
     (token, input: IngestCompleteEndpointInput) => management.result(TransferManagementInput(token, input))
   )
 }

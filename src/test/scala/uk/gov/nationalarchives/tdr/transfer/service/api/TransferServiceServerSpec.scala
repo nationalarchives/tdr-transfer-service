@@ -3,6 +3,7 @@ package uk.gov.nationalarchives.tdr.transfer.service.api
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import com.comcast.ip4s.Port
+import com.github.tomakehurst.wiremock.client.WireMock._
 import io.circe.Json
 import io.circe.generic.codec.DerivedAsObjectCodec.deriveCodec
 import io.circe.syntax._
@@ -48,11 +49,11 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     "message" := "Invalid token issuer. Expected 'http://localhost:8000/auth/realms/tdr'"
   )
 
-  private def managementRequest(body: String): Request[IO] =
+  private def managementRequest(body: String, role: String = "data_load_access"): Request[IO] =
     Request[IO](Method.POST, uri"/admin/transfer/management/ingest-complete")
       .withEntity(body)
       .putHeaders(
-        Header.Raw(CIString("Authorization"), validClientToken(role = "transfer_management").toString),
+        Header.Raw(CIString("Authorization"), validClientToken(role = role).toString),
         Header.Raw(CIString("Content-Type"), "application/json")
       )
 
@@ -79,6 +80,25 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     val routes = new TransferManagementController(service, auth).routes.orNotFound
     routes(managementRequest("""["TDR-2025-ABCD"]""")).unsafeRunSync().status shouldBe Status.BadRequest
     routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync().status shouldBe Status.Forbidden
+    verify(service, never).result(any[TransferManagementInput])
+  }
+
+  it should "process a client request when the consignment API grants access" in {
+    graphqlOkJson(UUID.fromString(transferId))
+    val service = mock[TransferManagement]
+    when(service.result(any[TransferManagementInput])).thenReturn(IO.pure(Right(())))
+    val routes = new TransferManagementController(service, Authorisation()).routes.orNotFound
+
+    routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync().status shouldBe Status.Ok
+    verify(service).result(any[TransferManagementInput])
+  }
+
+  it should "prevent processing when the consignment API denies access" in {
+    wiremockGraphqlServer.stubFor(post(urlEqualTo(graphQlPath)).willReturn(aResponse().withStatus(403)))
+    val service = mock[TransferManagement]
+    val routes = new TransferManagementController(service, Authorisation()).routes.orNotFound
+
+    routes(managementRequest(s"""["$transferId"]""", role = "unrelated_role")).unsafeRunSync().status shouldBe Status.Forbidden
     verify(service, never).result(any[TransferManagementInput])
   }
 
