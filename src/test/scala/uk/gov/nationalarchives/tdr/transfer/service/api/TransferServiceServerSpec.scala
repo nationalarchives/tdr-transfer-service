@@ -22,7 +22,7 @@ import uk.gov.nationalarchives.tdr.transfer.service.TransportLayerSecurity
 import uk.gov.nationalarchives.tdr.transfer.service.api.auth.Authorisation
 import uk.gov.nationalarchives.tdr.transfer.service.api.auth.Authorisation.AuthorisationInput
 import uk.gov.nationalarchives.tdr.transfer.service.api.controllers.{LoadController, TransferErrorsController, TransferManagementController}
-import uk.gov.nationalarchives.tdr.transfer.service.api.errors.{AuthenticationError, AuthorisationError}
+import uk.gov.nationalarchives.tdr.transfer.service.api.errors.{AuthenticationError, AuthorisationError, TransferStateError}
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.Common.TransferFunction.Management
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.LoadModel._
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.SourceSystem.SourceSystemEnum
@@ -81,6 +81,18 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     routes(managementRequest("""["TDR-2025-ABCD"]""")).unsafeRunSync().status shouldBe Status.BadRequest
     routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync().status shouldBe Status.Forbidden
     verify(service, never).result(any[TransferManagementInput])
+  }
+
+  it should "return forbidden when the consignment has not been successfully exported" in {
+    val service = mock[TransferManagement]
+    val auth = mock[Authorisation]
+    val message = s"Consignment $transferId has not been successfully exported"
+    when(auth.endpointAuthorisation(any[AuthorisationInput])).thenReturn(IO.unit)
+    when(service.result(any[TransferManagementInput])).thenReturn(IO.raiseError(TransferStateError(message)))
+    val routes = new TransferManagementController(service, auth).routes.orNotFound
+    val response = routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync()
+    response.status shouldBe Status.Forbidden
+    response.as[Json].unsafeRunSync() shouldBe Json.obj("message" := message)
   }
 
   it should "process a client request when the consignment API grants access" in {

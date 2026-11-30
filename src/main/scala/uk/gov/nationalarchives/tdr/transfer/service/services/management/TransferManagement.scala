@@ -3,9 +3,11 @@ package uk.gov.nationalarchives.tdr.transfer.service.services.management
 import cats.effect.IO
 import cats.implicits._
 import org.typelevel.log4cats.SelfAwareStructuredLogger
+import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.ExportType
+import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusValues.CompletedValue
 import uk.gov.nationalarchives.tdr.keycloak.Token
 import uk.gov.nationalarchives.tdr.transfer.service.ApplicationConfig.appConfig
-import uk.gov.nationalarchives.tdr.transfer.service.api.errors.BackendError
+import uk.gov.nationalarchives.tdr.transfer.service.api.errors.{BackendError, TransferStateError}
 import uk.gov.nationalarchives.tdr.transfer.service.services.{BaseService, GraphQlApiService, S3Service}
 import uk.gov.nationalarchives.tdr.transfer.service.services.management.TransferManagement.TransferManagementInput
 import uk.gov.nationalarchives.tdr.transfer.service.services.notifications.Messages
@@ -16,6 +18,14 @@ class TransferManagement(graphQlApiService: GraphQlApiService, messages: Message
     logger: SelfAwareStructuredLogger[IO]
 ) extends BaseService[TransferManagementInput, Unit] {
   private case class ConsignmentAssets(reference: String, assetIds: List[UUID])
+
+  private def checkExportCompleted(token: Token, transferId: UUID): IO[Unit] =
+    for {
+      statuses <- graphQlApiService.consignmentState(token, transferId)
+      _ <- IO.raiseWhen(!statuses.exists(status => status.statusType == ExportType.id && status.value == CompletedValue.value))(
+        TransferStateError(s"Consignment $transferId has not been successfully exported")
+      )
+    } yield ()
 
   override def result(input: TransferManagementInput): IO[Either[BackendError, Unit]] = {
     val token = input.token
@@ -30,8 +40,10 @@ class TransferManagement(graphQlApiService: GraphQlApiService, messages: Message
         }
       } yield ConsignmentAssets(consignment.consignmentReference, assetIds)
 
+    val transferIds = input.transferIds.distinct
     for {
-      consignments <- input.transferIds.distinct.traverse(assets)
+      _ <- transferIds.traverse_(checkExportCompleted(token, _))
+      consignments <- transferIds.traverse(assets)
       _ <- consignments.traverse_ { consignment =>
         for {
           _ <- logger.info(s"Sending ingest-complete events for consignment ${consignment.reference}, ${consignment.assetIds.size} files")
