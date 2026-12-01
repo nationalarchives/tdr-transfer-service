@@ -83,7 +83,9 @@ class TransferManagementSpec extends BaseSpec {
 
   it should "check every distinct export status before retrieving any consignment" in {
     stubResponses(consignment(userId), consignment(userId))
-    new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId, secondConsignmentId, firstConsignmentId))).unsafeRunSync() shouldBe Right(())
+    new TransferManagement(client, messages, s3, bucket)
+      .result(TransferManagementInput(token, List(firstConsignmentId, secondConsignmentId, firstConsignmentId)))
+      .unsafeRunSync() shouldBe Right(())
 
     val order = org.mockito.Mockito.inOrder(client)
     order.verify(client).consignmentState(token, firstConsignmentId)
@@ -194,7 +196,9 @@ class TransferManagementSpec extends BaseSpec {
     when(secondData.consignmentReference).thenReturn("TDR-2025-SECOND")
     stubResponses(firstData, secondData)
 
-    new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId, secondConsignmentId, firstConsignmentId))).unsafeRunSync() shouldBe Right(())
+    new TransferManagement(client, messages, s3, bucket)
+      .result(TransferManagementInput(token, List(firstConsignmentId, secondConsignmentId, firstConsignmentId)))
+      .unsafeRunSync() shouldBe Right(())
 
     verify(s3).tagBagitPackage(bucket, "TDR-2025-TEST")
     verify(s3).tagBagitPackage(bucket, "TDR-2025-SECOND")
