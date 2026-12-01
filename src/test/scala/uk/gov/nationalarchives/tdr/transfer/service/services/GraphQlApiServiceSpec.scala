@@ -275,7 +275,7 @@ class GraphQlApiServiceSpec extends BaseSpec with ResetMocksAfterEachTest {
     exception.getMessage should equal(s"Unable to update status for consignment: $consignmentId")
   }
 
-  "getConsignmentForTransferManagement" should "return the consignment using the supplied transfer ID" in {
+  "getConsignmentExport" should "return the consignment using the supplied transfer ID" in {
     val id = UUID.fromString(consignmentId)
     val consignment = mock[exportQuery.GetConsignment]
     val data = exportQuery.Data(Some(consignment))

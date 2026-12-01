@@ -119,9 +119,10 @@ class AuthorisationSpec extends BaseSpec with TableDrivenPropertyChecks {
     when(token.userId).thenReturn(userId)
     when(auth.hasAccess(any[ConsignmentAuthorisationInput])).thenReturn(IO.pure(Deny))
     val service = new Authorisation(auth, mockFeatureAccessControls, mockErrorMessagePatterns)
-    intercept[AuthorisationError] {
+    val ex = intercept[AuthorisationError] {
       service.endpointAuthorisation(AuthorisationInput(token, Set(consignmentId), None, Management)).unsafeRunSync()
     }
+    ex.message should include(expectedConsignmentAccessDeniedError)
     verify(auth).hasAccess(any[ConsignmentAuthorisationInput])
   }
 

@@ -16,7 +16,7 @@ import scala.jdk.CollectionConverters._
 
 class S3ServiceSpec extends BaseSpec {
 
-  "tagBagitPackage" should "tag the archive and checksum while preserving existing tags" in {
+  "tagBagitPackage" should "tag the archive and checksum S3 objects while preserving existing tags" in {
     val client = mock[S3AsyncClient]
     val existing = Tag.builder().key("existing").value("value").build()
     val oldIngestTag = Tag.builder().key("PreserveDigitalAssetIngest").value("Pending").build()

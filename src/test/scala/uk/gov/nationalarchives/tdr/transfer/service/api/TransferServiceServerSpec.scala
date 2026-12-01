@@ -17,7 +17,7 @@ import org.typelevel.ci.CIString
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.{SeriesType, UploadType}
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusValues.CompletedValue
 import uk.gov.nationalarchives.tdr.schema.generated.ExcludedFilenames
-import uk.gov.nationalarchives.tdr.transfer.service.TestUtils.{invalidToken, userId, validClientToken, validUserToken}
+import uk.gov.nationalarchives.tdr.transfer.service.TestUtils.{invalidToken, transferServiceUserId, userId, validClientToken, validUserToken}
 import uk.gov.nationalarchives.tdr.transfer.service.TransportLayerSecurity
 import uk.gov.nationalarchives.tdr.transfer.service.api.auth.Authorisation
 import uk.gov.nationalarchives.tdr.transfer.service.api.auth.Authorisation.AuthorisationInput
@@ -63,7 +63,9 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     when(auth.endpointAuthorisation(any[AuthorisationInput])).thenReturn(IO.unit)
     when(service.result(any[TransferManagementInput])).thenReturn(IO.pure(Right(())))
     val routes = new TransferManagementController(service, auth).routes.orNotFound
-    routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync().status shouldBe Status.Ok
+    val response = routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync()
+    response.status shouldBe Status.Ok
+    checkValidResponseHeaders(response.headers, expectedHeaderCount = 5)
     val authInput = org.mockito.ArgumentCaptor.forClass(classOf[AuthorisationInput])
     verify(auth).endpointAuthorisation(authInput.capture())
     authInput.getValue.transferIds shouldBe Set(UUID.fromString(transferId))
@@ -73,12 +75,19 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     serviceInput.getValue.transferIds shouldBe List(UUID.fromString(transferId))
   }
 
-  it should "reject reference strings and prevent processing when authorisation fails" in {
+  it should "reject reference strings" in {
+    val service = mock[TransferManagement]
+    val auth = mock[Authorisation]
+    val routes = new TransferManagementController(service, auth).routes.orNotFound
+    routes(managementRequest("""["TDR-2025-ABCD"]""")).unsafeRunSync().status shouldBe Status.BadRequest
+    verify(service, never).result(any[TransferManagementInput])
+  }
+
+  it should "prevent processing when authorisation fails" in {
     val service = mock[TransferManagement]
     val auth = mock[Authorisation]
     when(auth.endpointAuthorisation(any[AuthorisationInput])).thenReturn(IO.raiseError(AuthorisationError("Access denied")))
     val routes = new TransferManagementController(service, auth).routes.orNotFound
-    routes(managementRequest("""["TDR-2025-ABCD"]""")).unsafeRunSync().status shouldBe Status.BadRequest
     routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync().status shouldBe Status.Forbidden
     verify(service, never).result(any[TransferManagementInput])
   }
@@ -102,7 +111,9 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     val routes = new TransferManagementController(service, Authorisation()).routes.orNotFound
 
     routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync().status shouldBe Status.Ok
-    verify(service).result(any[TransferManagementInput])
+    val serviceInput = org.mockito.ArgumentCaptor.forClass(classOf[TransferManagementInput])
+    verify(service).result(serviceInput.capture())
+    serviceInput.getValue.transferIds shouldBe List(UUID.fromString(transferId))
   }
 
   it should "prevent processing when the consignment API denies access" in {
@@ -110,7 +121,9 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     val service = mock[TransferManagement]
     val routes = new TransferManagementController(service, Authorisation()).routes.orNotFound
 
-    routes(managementRequest(s"""["$transferId"]""", role = "unrelated_role")).unsafeRunSync().status shouldBe Status.Forbidden
+    val response = routes(managementRequest(s"""["$transferId"]""", role = "unrelated_role")).unsafeRunSync()
+    response.status shouldBe Status.Forbidden
+    response.as[Json].unsafeRunSync() shouldBe Json.obj("message" := s"User $transferServiceUserId does not have access to consignment: $transferId")
     verify(service, never).result(any[TransferManagementInput])
   }
 
@@ -238,8 +251,8 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     (SourceSystemEnum.SharePoint.toString.toLowerCase, 11)
   )
 
-  private def checkValidResponseHeaders(headers: Headers) = {
-    headers.headers.size shouldBe 7
+  private def checkValidResponseHeaders(headers: Headers, expectedHeaderCount: Int = 7) = {
+    headers.headers.size shouldBe expectedHeaderCount
     headers.get(CIString("X-Content-Type-Options")).get.head.value shouldBe "nosniff"
     headers.get(CIString("Strict-Transport-Security")).get.head.value shouldBe "max-age=31536000; includeSubDomains"
     headers.get(CIString("X-Frame-Options")).get.head.value shouldBe "DENY"

@@ -22,29 +22,29 @@ class TransferManagementSpec extends BaseSpec {
   private val s3 = mock[S3Service]
   private val bucket = "export-bucket"
   private val token = mock[Token]
-  private val owner = UUID.randomUUID()
-  private val first = UUID.randomUUID()
-  private val second = UUID.randomUUID()
-  private val asset = UUID.randomUUID()
-  private val legacy = UUID.randomUUID()
+  private val userId = UUID.randomUUID()
+  private val firstConsignmentId = UUID.randomUUID()
+  private val secondConsignmentId = UUID.randomUUID()
+  private val assetId = UUID.randomUUID()
+  private val fileId = UUID.randomUUID()
 
   private def consignment(userId: UUID): query.GetConsignment = {
     val consignment = mock[query.GetConsignment]
     val file = mock[query.GetConsignment.Files]
-    val legacyFile = mock[query.GetConsignment.Files]
+    val consignmentFile = mock[query.GetConsignment.Files]
     val folder = mock[query.GetConsignment.Files]
     val metadata = mock[query.GetConsignment.Files.FileMetadata]
     when(metadata.name).thenReturn("AssetId")
-    when(metadata.value).thenReturn(asset.toString)
+    when(metadata.value).thenReturn(assetId.toString)
     when(file.fileType).thenReturn(Some("File"))
     when(file.fileMetadata).thenReturn(List(metadata))
-    when(legacyFile.fileType).thenReturn(Some("File"))
-    when(legacyFile.fileId).thenReturn(legacy)
-    when(legacyFile.fileMetadata).thenReturn(Nil)
+    when(consignmentFile.fileType).thenReturn(Some("File"))
+    when(consignmentFile.fileId).thenReturn(fileId)
+    when(consignmentFile.fileMetadata).thenReturn(Nil)
     when(folder.fileType).thenReturn(Some("Folder"))
     when(consignment.userid).thenReturn(userId)
     when(consignment.consignmentReference).thenReturn("TDR-2025-TEST")
-    when(consignment.files).thenReturn(List(file, legacyFile, folder))
+    when(consignment.files).thenReturn(List(file, consignmentFile, folder))
     consignment
   }
 
@@ -55,7 +55,7 @@ class TransferManagementSpec extends BaseSpec {
   override def beforeEach(): Unit = {
     super.beforeEach()
     reset(client, messages, token, s3)
-    when(token.userId).thenReturn(owner)
+    when(token.userId).thenReturn(userId)
     when(token.transferServiceRoles).thenReturn(Set.empty)
     val status = mock[ConsignmentStatuses]
     when(status.statusType).thenReturn(ExportType.id)
@@ -66,42 +66,42 @@ class TransferManagementSpec extends BaseSpec {
   }
 
   "result" should "send one event per file using persisted and legacy asset IDs, excluding folders" in {
-    stubResponses(consignment(owner))
-    new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(first, first))).unsafeRunSync() shouldBe Right(())
-    verify(messages).sendIngestCompleteMessage(asset)
-    verify(messages).sendIngestCompleteMessage(legacy)
+    stubResponses(consignment(userId))
+    new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId, firstConsignmentId))).unsafeRunSync() shouldBe Right(())
+    verify(messages).sendIngestCompleteMessage(assetId)
+    verify(messages).sendIngestCompleteMessage(fileId)
     verify(messages, times(2)).sendIngestCompleteMessage(any[UUID])
     verify(s3).tagBagitPackage(bucket, "TDR-2025-TEST")
   }
 
-  it should "process an authorised consignment owned by another user" in {
+  it should "process a consignment owned by another user when the user has the data_load_access role" in {
     when(token.transferServiceRoles).thenReturn(Set("data_load_access"))
     stubResponses(consignment(UUID.randomUUID()))
-    new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(first))).unsafeRunSync() shouldBe Right(())
-    verify(messages).sendIngestCompleteMessage(asset)
+    new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId))).unsafeRunSync() shouldBe Right(())
+    verify(messages).sendIngestCompleteMessage(assetId)
   }
 
   it should "check every distinct export status before retrieving any consignment" in {
-    stubResponses(consignment(owner), consignment(owner))
-    new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(first, second, first))).unsafeRunSync() shouldBe Right(())
+    stubResponses(consignment(userId), consignment(userId))
+    new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId, secondConsignmentId, firstConsignmentId))).unsafeRunSync() shouldBe Right(())
 
     val order = org.mockito.Mockito.inOrder(client)
-    order.verify(client).consignmentState(token, first)
-    order.verify(client).consignmentState(token, second)
-    order.verify(client).getConsignmentExport(token, first)
-    order.verify(client).getConsignmentExport(token, second)
+    order.verify(client).consignmentState(token, firstConsignmentId)
+    order.verify(client).consignmentState(token, secondConsignmentId)
+    order.verify(client).getConsignmentExport(token, firstConsignmentId)
+    order.verify(client).getConsignmentExport(token, secondConsignmentId)
     verify(client, times(2)).consignmentState(any[Token], any[UUID])
   }
 
-  it should "reject a batch before retrieving files when a later export is not completed" in {
+  it should "reject a batch before retrieving files when at least one export has not been completed" in {
     val status = mock[ConsignmentStatuses]
     when(status.statusType).thenReturn(ExportType.id)
     when(status.value).thenReturn(InProgressValue.value)
-    when(client.consignmentState(any[Token], org.mockito.ArgumentMatchers.eq(second))).thenReturn(IO.pure(List(status)))
+    when(client.consignmentState(any[Token], org.mockito.ArgumentMatchers.eq(secondConsignmentId))).thenReturn(IO.pure(List(status)))
     val error = intercept[TransferStateError] {
-      new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(first, second))).unsafeRunSync()
+      new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId, secondConsignmentId))).unsafeRunSync()
     }
-    error.message should include(second.toString)
+    error.message shouldBe s"Consignment $secondConsignmentId has not been successfully exported"
     verify(client, never).getConsignmentExport(any[Token], any[UUID])
     verify(messages, never).sendIngestCompleteMessage(any[UUID])
     verify(s3, never).tagBagitPackage(any[String], any[String])
@@ -120,7 +120,7 @@ class TransferManagementSpec extends BaseSpec {
       }
       when(client.consignmentState(any[Token], any[UUID])).thenReturn(IO.pure(upload :: statuses))
       intercept[TransferStateError] {
-        new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(first))).unsafeRunSync()
+        new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId))).unsafeRunSync()
       }
     }
     verify(client, never).getConsignmentExport(any[Token], any[UUID])
@@ -131,7 +131,7 @@ class TransferManagementSpec extends BaseSpec {
   it should "propagate failures retrieving export status without processing the batch" in {
     when(client.consignmentState(any[Token], any[UUID])).thenReturn(IO.raiseError(new RuntimeException("status unavailable")))
     val error = intercept[RuntimeException] {
-      new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(first))).unsafeRunSync()
+      new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId))).unsafeRunSync()
     }
     error.getMessage shouldBe "status unavailable"
     verify(client, never).getConsignmentExport(any[Token], any[UUID])
@@ -139,62 +139,62 @@ class TransferManagementSpec extends BaseSpec {
     verify(s3, never).tagBagitPackage(any[String], any[String])
   }
 
-  it should "retrieve every consignment before sending any messages" in {
-    val firstData = consignment(owner)
+  it should "not send any messages if a consignment retrieval fails" in {
+    val firstData = consignment(userId)
     when(client.getConsignmentExport(any[Token], any[UUID]))
       .thenReturn(IO.pure(firstData), IO.raiseError(AuthorisationError("Access denied")))
     intercept[AuthorisationError] {
-      new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(first, second))).unsafeRunSync()
+      new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId, secondConsignmentId))).unsafeRunSync()
     }
     verify(messages, never).sendIngestCompleteMessage(any[UUID])
     verify(s3, never).tagBagitPackage(any[String], any[String])
   }
 
-  it should "reject a GraphQL authorisation error even when data is returned" in {
+  it should "reject requests with GraphQL authorisation error, even when data is returned" in {
     when(client.getConsignmentExport(any[Token], any[UUID])).thenReturn(IO.raiseError(AuthorisationError("Access denied")))
     intercept[AuthorisationError] {
-      new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(first))).unsafeRunSync()
+      new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId))).unsafeRunSync()
     }
     verify(messages, never).sendIngestCompleteMessage(any[UUID])
     verify(s3, never).tagBagitPackage(any[String], any[String])
   }
 
   it should "propagate a queue failure without reporting success" in {
-    stubResponses(consignment(owner))
+    stubResponses(consignment(userId))
     when(messages.sendIngestCompleteMessage(any[UUID])).thenReturn(IO.raiseError(new RuntimeException("queue unavailable")))
     val error = intercept[RuntimeException] {
-      new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(first))).unsafeRunSync()
+      new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId))).unsafeRunSync()
     }
     error.getMessage shouldBe "queue unavailable"
     verify(s3, never).tagBagitPackage(any[String], any[String])
   }
 
   it should "propagate failures tagging the BagIt package" in {
-    stubResponses(consignment(owner))
+    stubResponses(consignment(userId))
     when(s3.tagBagitPackage(bucket, "TDR-2025-TEST")).thenReturn(IO.raiseError(new RuntimeException("tagging failed")))
     val error = intercept[RuntimeException] {
-      new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(first))).unsafeRunSync()
+      new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId))).unsafeRunSync()
     }
     error.getMessage shouldBe "tagging failed"
-    verify(messages).sendIngestCompleteMessage(asset)
+    verify(messages).sendIngestCompleteMessage(assetId)
   }
 
   it should "tag each authorised consignment even when it contains no files" in {
-    val data = consignment(owner)
+    val data = consignment(userId)
     when(data.files).thenReturn(Nil)
     stubResponses(data)
-    new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(first))).unsafeRunSync() shouldBe Right(())
+    new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId))).unsafeRunSync() shouldBe Right(())
     verify(s3).tagBagitPackage(bucket, "TDR-2025-TEST")
     verify(messages, never).sendIngestCompleteMessage(any[UUID])
   }
 
   it should "tag each distinct consignment's BagIt package" in {
-    val firstData = consignment(owner)
-    val secondData = consignment(owner)
+    val firstData = consignment(userId)
+    val secondData = consignment(userId)
     when(secondData.consignmentReference).thenReturn("TDR-2025-SECOND")
     stubResponses(firstData, secondData)
 
-    new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(first, second, first))).unsafeRunSync() shouldBe Right(())
+    new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId, secondConsignmentId, firstConsignmentId))).unsafeRunSync() shouldBe Right(())
 
     verify(s3).tagBagitPackage(bucket, "TDR-2025-TEST")
     verify(s3).tagBagitPackage(bucket, "TDR-2025-SECOND")
