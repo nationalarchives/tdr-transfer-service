@@ -6,6 +6,7 @@ import graphql.codegen.AddConsignment.{addConsignment => ac}
 import graphql.codegen.AddOrUpdateConsignmenetMetadata.{addOrUpdateConsignmentMetadata => acm}
 import graphql.codegen.GetConsignment.getConsignment.GetConsignment
 import graphql.codegen.GetConsignment.{getConsignment => gc}
+import graphql.codegen.GetConsignmentExport.{getConsignmentForExport => exportQuery}
 import graphql.codegen.GetConsignmentStatus.getConsignmentStatus.GetConsignment.ConsignmentStatuses
 import graphql.codegen.GetConsignmentStatus.{getConsignmentStatus => getStatus}
 import graphql.codegen.GetConsignmentSummary.{getConsignmentSummary => getSummary}
@@ -17,11 +18,14 @@ import graphql.codegen.UpdateConsignmentStatus.{updateConsignmentStatus => ucs}
 import graphql.codegen.types._
 import graphql.codegen.{AddConsignment, GetConsignmentSummary}
 import sttp.client3.{HttpURLConnectionBackend, Identity, SttpBackend}
+import sttp.model.StatusCode
 import uk.gov.nationalarchives.tdr.GraphQLClient
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.StatusType
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusValues.StatusValue
 import uk.gov.nationalarchives.tdr.keycloak.Token
+import uk.gov.nationalarchives.tdr.error.{HttpException, NotAuthorisedError}
 import uk.gov.nationalarchives.tdr.transfer.service.ApplicationConfig.appConfig
+import uk.gov.nationalarchives.tdr.transfer.service.api.errors.AuthorisationError
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.SourceSystem.SourceSystemEnum.SourceSystem
 import uk.gov.nationalarchives.tdr.transfer.service.services.GraphQlApiService.consignmentsPaginationLimit
 
@@ -37,7 +41,8 @@ class GraphQlApiService(
     consignmentStateClient: GraphQLClient[getStatus.Data, getStatus.Variables],
     getConsignmentClient: GraphQLClient[gc.Data, gc.Variables],
     updateConsignmentStatusClient: GraphQLClient[ucs.Data, ucs.Variables],
-    getConsignmentsClient: GraphQLClient[gcs.Data, gcs.Variables]
+    getConsignmentsClient: GraphQLClient[gcs.Data, gcs.Variables],
+    getConsignmentForExportClient: GraphQLClient[exportQuery.Data, exportQuery.Variables]
 )(implicit
     backend: SttpBackend[Identity, Any]
 ) {
@@ -53,6 +58,14 @@ class GraphQlApiService(
       consignmentResult <- blockingFutureToIO(getConsignmentClient.getResult(token.bearerAccessToken, gc.document, gc.Variables(consignmentId).some))
       consignmentData <- IO.fromOption(consignmentResult.data)(new RuntimeException(s"Failed to retrieve consignment information for consignment: $consignmentId"))
     } yield consignmentData.getConsignment.get
+  }
+
+  def getConsignmentExport(token: Token, transferId: UUID): IO[exportQuery.GetConsignment] = {
+    for {
+      response <- blockingFutureToIO(getConsignmentForExportClient.getResult(token.bearerAccessToken, exportQuery.document, Some(exportQuery.Variables(transferId))))
+      data <- IO.fromOption(response.data)(new RuntimeException(s"Failed to retrieve consignment: $transferId"))
+      consignment <- IO.fromOption(data.getConsignment)(new RuntimeException(s"Consignment not found: $transferId"))
+    } yield consignment
   }
 
   def consignments(currentCursor: Option[String], consignmentFilters: ConsignmentFilters, token: Token): IO[Consignments] = {
@@ -142,7 +155,8 @@ object GraphQlApiService {
     new GraphQLClient[getStatus.Data, getStatus.Variables](apiUrl),
     new GraphQLClient[gc.Data, gc.Variables](apiUrl),
     new GraphQLClient[ucs.Data, ucs.Variables](apiUrl),
-    new GraphQLClient[gcs.Data, gcs.Variables](apiUrl)
+    new GraphQLClient[gcs.Data, gcs.Variables](apiUrl),
+    new GraphQLClient[exportQuery.Data, exportQuery.Variables](apiUrl)
   )
 
   def apply(
@@ -153,7 +167,8 @@ object GraphQlApiService {
       getConsignmentStatus: GraphQLClient[getStatus.Data, getStatus.Variables],
       getConsignment: GraphQLClient[gc.Data, gc.Variables],
       updateConsignmentStatusClient: GraphQLClient[ucs.Data, ucs.Variables],
-      getConsignmentsClient: GraphQLClient[gcs.Data, gcs.Variables]
+      getConsignmentsClient: GraphQLClient[gcs.Data, gcs.Variables],
+      getConsignmentForExportClient: GraphQLClient[exportQuery.Data, exportQuery.Variables]
   )(implicit backend: SttpBackend[Identity, Any]) =
     new GraphQlApiService(
       addConsignmentClient,
@@ -163,6 +178,7 @@ object GraphQlApiService {
       getConsignmentStatus,
       getConsignment,
       updateConsignmentStatusClient,
-      getConsignmentsClient
+      getConsignmentsClient,
+      getConsignmentForExportClient
     )
 }

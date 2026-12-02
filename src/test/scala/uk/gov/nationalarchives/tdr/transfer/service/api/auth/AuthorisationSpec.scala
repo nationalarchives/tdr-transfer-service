@@ -9,11 +9,12 @@ import uk.gov.nationalarchives.tdr.keycloak.Token
 import uk.gov.nationalarchives.tdr.transfer.service.ApplicationConfig.{ConsignmentApi, ErrorMessagePatterns, FeatureAccessControls}
 import uk.gov.nationalarchives.tdr.transfer.service.api.auth.Authorisation.AuthorisationInput
 import uk.gov.nationalarchives.tdr.transfer.service.api.errors.AuthorisationError
-import uk.gov.nationalarchives.tdr.transfer.service.api.model.Common.TransferFunction.{Errors, Load, TransferFunction}
+import uk.gov.nationalarchives.tdr.transfer.service.api.model.Common.TransferFunction.{Errors, Load, Management, TransferFunction}
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.SourceSystem.SourceSystemEnum.{SharePoint, SourceSystem}
 import uk.gov.nationalarchives.tdr.transfer.service.{ApplicationConfig, BaseSpec}
 
 import java.util.UUID
+import scala.jdk.CollectionConverters._
 
 class AuthorisationSpec extends BaseSpec with TableDrivenPropertyChecks {
   val authModule: ConsignmentAuthorisation = mock[ConsignmentAuthorisation]
@@ -64,14 +65,15 @@ class AuthorisationSpec extends BaseSpec with TableDrivenPropertyChecks {
 
           if (expectedErrorMessage.nonEmpty) {
             val ex = intercept[AuthorisationError] {
-              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId), Some(sourceSystem), Load)).unsafeRunSync()
+              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId).toSet, Some(sourceSystem), Load)).unsafeRunSync()
             }
             ex.message should include(expectedErrorMessage.get)
             ex.getClass shouldBe classOf[AuthorisationError]
           } else {
             noException shouldBe thrownBy {
-              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId), Some(sourceSystem), Load)).unsafeRunSync()
+              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId).toSet, Some(sourceSystem), Load)).unsafeRunSync()
             }
+
           }
         }
   }
@@ -98,15 +100,54 @@ class AuthorisationSpec extends BaseSpec with TableDrivenPropertyChecks {
 
           if (expectedErrorMessage.nonEmpty) {
             val ex = intercept[AuthorisationError] {
-              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId), None, Errors)).unsafeRunSync()
+              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId).toSet, None, Errors)).unsafeRunSync()
             }
             ex.message should include(expectedErrorMessage.get)
             ex.getClass shouldBe classOf[AuthorisationError]
           } else {
             noException shouldBe thrownBy {
-              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId), None, Errors)).unsafeRunSync()
+              authorisation.endpointAuthorisation(AuthorisationInput(mockToken, Some(consignmentId).toSet, None, Errors)).unsafeRunSync()
             }
           }
         }
+  }
+
+  "management authorisation" should "check access for users without the data load access role" in {
+    val auth = mock[ConsignmentAuthorisation]
+    val token = mock[Token]
+    when(token.transferServiceRoles).thenReturn(Set.empty)
+    when(token.userId).thenReturn(userId)
+    when(auth.hasAccess(any[ConsignmentAuthorisationInput])).thenReturn(IO.pure(Deny))
+    val service = new Authorisation(auth, mockFeatureAccessControls, mockErrorMessagePatterns)
+    val ex = intercept[AuthorisationError] {
+      service.endpointAuthorisation(AuthorisationInput(token, Set(consignmentId), None, Management)).unsafeRunSync()
+    }
+    ex.message should include(expectedConsignmentAccessDeniedError)
+    verify(auth).hasAccess(any[ConsignmentAuthorisationInput])
+  }
+
+  it should "check every transfer ID for a caller with the data load access role" in {
+    val auth = mock[ConsignmentAuthorisation]
+    val token = mock[Token]
+    when(token.transferServiceRoles).thenReturn(Set("data_load_access"))
+    when(auth.hasAccess(any[ConsignmentAuthorisationInput])).thenReturn(IO.pure(Allow))
+    val service = new Authorisation(auth, mockFeatureAccessControls, mockErrorMessagePatterns)
+    val ids = (1 to 10).map(_ => UUID.randomUUID()).toSet
+    service.endpointAuthorisation(AuthorisationInput(token, ids, None, Management)).unsafeRunSync()
+    val captured = org.mockito.ArgumentCaptor.forClass(classOf[ConsignmentAuthorisationInput])
+    verify(auth, times(10)).hasAccess(captured.capture())
+    captured.getAllValues.asScala.map(_.consignmentId).toSet shouldBe ids
+  }
+
+  it should "enforce the transfer ID limit before checking access" in {
+    val auth = mock[ConsignmentAuthorisation]
+    val token = mock[Token]
+    when(token.transferServiceRoles).thenReturn(Set("data_load_access"))
+    val service = new Authorisation(auth, mockFeatureAccessControls, mockErrorMessagePatterns)
+    val ids = (1 to 11).map(_ => UUID.randomUUID()).toSet
+    intercept[IllegalArgumentException] {
+      service.endpointAuthorisation(AuthorisationInput(token, ids, None, Management)).unsafeRunSync()
+    }.getMessage shouldBe "A maximum of 10 transfer IDs is allowed"
+    verify(auth, never).hasAccess(any[ConsignmentAuthorisationInput])
   }
 }
