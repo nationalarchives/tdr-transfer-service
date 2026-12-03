@@ -17,6 +17,7 @@ import org.typelevel.ci.CIString
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.{SeriesType, UploadType}
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusValues.CompletedValue
 import uk.gov.nationalarchives.tdr.schema.generated.ExcludedFilenames
+import uk.gov.nationalarchives.tdr.transfer.service.ApplicationConfig
 import uk.gov.nationalarchives.tdr.transfer.service.TestUtils.{invalidToken, transferServiceUserId, userId, validClientToken, validUserToken}
 import uk.gov.nationalarchives.tdr.transfer.service.TransportLayerSecurity
 import uk.gov.nationalarchives.tdr.transfer.service.api.auth.Authorisation
@@ -240,6 +241,36 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     val getDocs = Request[IO](Method.GET, uri"/docs/")
     val response = TransferServiceServer.allRoutes.orNotFound(getDocs).unsafeRunSync()
     response.status shouldBe Status.NotFound
+  }
+
+  "ingest-complete feature block" should "control the route and its documentation independently of the other blocks" in {
+    for {
+      blockIngestComplete <- List(false, true)
+      blockApiDocumentation <- List(false, true)
+      blockServiceEndpoints <- List(false, true)
+    } {
+      val blocks = ApplicationConfig.appConfig.featureAccessBlocks.copy(
+        blockIngestComplete = blockIngestComplete,
+        blockApiDocumentation = blockApiDocumentation,
+        blockServiceEndpoints = blockServiceEndpoints
+      )
+      val app = TransferServiceServer.routesFor(blocks).orNotFound
+      val management = app(Request[IO](Method.POST, uri"/admin/transfer/management/ingest-complete")).unsafeRunSync()
+      val otherEndpoint = app(Request[IO](Method.GET, uri"/load/sharepoint/configuration")).unsafeRunSync()
+      val health = app(Request[IO](Method.GET, uri"/healthcheck")).unsafeRunSync()
+      val docs = app(Request[IO](Method.GET, uri"/docs/docs.yaml")).unsafeRunSync()
+
+      management.status shouldBe (if (blockServiceEndpoints || blockIngestComplete) Status.NotFound else Status.Unauthorized)
+      otherEndpoint.status shouldBe (if (blockServiceEndpoints) Status.NotFound else Status.Unauthorized)
+      health.status shouldBe Status.Ok
+      if (blockServiceEndpoints || blockApiDocumentation) docs.status shouldBe Status.NotFound
+      else {
+        docs.status shouldBe Status.Ok
+        val yaml = docs.as[String].unsafeRunSync()
+        yaml.contains("/admin/transfer/management/ingest-complete") shouldBe !blockIngestComplete
+        yaml should include("/load/")
+      }
+    }
   }
 
   def generateUri(uriString: String): Uri = {

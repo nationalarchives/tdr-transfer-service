@@ -34,7 +34,8 @@ object ApplicationConfig {
   )
   case class Cors(permittedOrigins: List[String])
   case class Sqs(endpoint: String, aggregateProcessingQueueUrl: String, externalEventHandlingQueueUrl: String)
-  case class FeatureAccessBlocks(blockApiDocumentation: Boolean, blockTdrCustomTags: Boolean, blockServiceEndpoints: Boolean)
+  case class Tags(dr2IngestKey: String, dr2IngestValue: String)
+  case class FeatureAccessBlocks(blockApiDocumentation: Boolean, blockTdrCustomTags: Boolean, blockServiceEndpoints: Boolean, blockIngestComplete: Boolean)
   case class ErrorMessagePatterns(
       consignmentAccessDenied: String,
       inCorrectUploadState: String,
@@ -52,6 +53,7 @@ object ApplicationConfig {
       transferConfiguration: TransferConfiguration,
       cors: Cors,
       sqs: Sqs,
+      tags: Tags,
       featureAccessBlocks: FeatureAccessBlocks,
       errorMessagePatterns: ErrorMessagePatterns,
       featureAccessControls: FeatureAccessControls
