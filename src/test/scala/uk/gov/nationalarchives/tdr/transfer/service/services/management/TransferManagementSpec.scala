@@ -36,6 +36,10 @@ class TransferManagementSpec extends BaseSpec {
     val consignmentFile = mock[query.GetConsignment.Files]
     val folder = mock[query.GetConsignment.Files]
     val metadata = mock[query.GetConsignment.Files.FileMetadata]
+    val sourceMetadata = mock[query.GetConsignment.ConsignmentMetadata]
+    when(sourceMetadata.propertyName).thenReturn("SourceSystem")
+    when(sourceMetadata.value).thenReturn("SharePoint")
+    when(consignment.consignmentMetadata).thenReturn(List(sourceMetadata))
     when(metadata.name).thenReturn("AssetId")
     when(metadata.value).thenReturn(assetId.toString)
     when(file.fileType).thenReturn(Some("File"))
@@ -71,8 +75,8 @@ class TransferManagementSpec extends BaseSpec {
   "result" should "send one event per file using persisted and legacy asset IDs, excluding folders" in {
     stubResponses(consignment(userId))
     new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId, firstConsignmentId))).unsafeRunSync() shouldBe Right(())
-    verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(assetId, userId, firstConsignmentId, assetFileId))
-    verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(fileId, userId, firstConsignmentId, fileId))
+    verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(assetId, userId, firstConsignmentId, assetFileId, Some("SharePoint")))
+    verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(fileId, userId, firstConsignmentId, fileId, Some("SharePoint")))
     verify(messages, times(2)).sendIngestCompleteMessage(any[IngestCompleteMessage])
     verify(s3).tagBagitPackage(bucket, "TDR-2025-TEST")
   }
@@ -82,7 +86,46 @@ class TransferManagementSpec extends BaseSpec {
     val ownerId = UUID.randomUUID()
     stubResponses(consignment(ownerId))
     new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId))).unsafeRunSync() shouldBe Right(())
-    verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(assetId, ownerId, firstConsignmentId, assetFileId))
+    verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(assetId, ownerId, firstConsignmentId, assetFileId, Some("SharePoint")))
+  }
+
+  it should "omit assetSource when SourceSystem metadata is missing or blank" in {
+    List(None, Some(""), Some("   ")).foreach { source =>
+      val data = consignment(userId)
+      val unrelated = mock[query.GetConsignment.ConsignmentMetadata]
+      when(unrelated.propertyName).thenReturn("OtherProperty")
+      when(unrelated.value).thenReturn("NotTheSource")
+      val metadata = source.toList.map { value =>
+        val entry = mock[query.GetConsignment.ConsignmentMetadata]
+        when(entry.propertyName).thenReturn("SourceSystem")
+        when(entry.value).thenReturn(value)
+        entry
+      }
+      when(data.consignmentMetadata).thenReturn(unrelated :: metadata)
+      stubResponses(data)
+      reset(messages)
+      when(messages.sendIngestCompleteMessage(any[IngestCompleteMessage])).thenReturn(IO.pure(null))
+
+      new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId))).unsafeRunSync() shouldBe Right(())
+
+      verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(assetId, userId, firstConsignmentId, assetFileId, None))
+      verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(fileId, userId, firstConsignmentId, fileId, None))
+    }
+  }
+
+  it should "use each consignment's own SourceSystem metadata" in {
+    val firstData = consignment(userId)
+    val secondData = consignment(userId)
+    val source = mock[query.GetConsignment.ConsignmentMetadata]
+    when(source.propertyName).thenReturn("SourceSystem")
+    when(source.value).thenReturn("NetworkDrive")
+    when(secondData.consignmentMetadata).thenReturn(List(source))
+    stubResponses(firstData, secondData)
+
+    new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId, secondConsignmentId))).unsafeRunSync() shouldBe Right(())
+
+    verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(assetId, userId, firstConsignmentId, assetFileId, Some("SharePoint")))
+    verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(assetId, userId, secondConsignmentId, assetFileId, Some("NetworkDrive")))
   }
 
   it should "check every distinct export status before retrieving any consignment" in {
@@ -97,8 +140,8 @@ class TransferManagementSpec extends BaseSpec {
     order.verify(client).getConsignmentExport(token, firstConsignmentId)
     order.verify(client).getConsignmentExport(token, secondConsignmentId)
     verify(client, times(2)).consignmentState(any[Token], any[UUID])
-    verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(assetId, userId, firstConsignmentId, assetFileId))
-    verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(assetId, userId, secondConsignmentId, assetFileId))
+    verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(assetId, userId, firstConsignmentId, assetFileId, Some("SharePoint")))
+    verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(assetId, userId, secondConsignmentId, assetFileId, Some("SharePoint")))
   }
 
   it should "reject a batch before retrieving files when at least one export has not been completed" in {
@@ -184,7 +227,7 @@ class TransferManagementSpec extends BaseSpec {
       new TransferManagement(client, messages, s3, bucket).result(TransferManagementInput(token, List(firstConsignmentId))).unsafeRunSync()
     }
     error.getMessage shouldBe "tagging failed"
-    verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(assetId, userId, firstConsignmentId, assetFileId))
+    verify(messages).sendIngestCompleteMessage(IngestCompleteMessage(assetId, userId, firstConsignmentId, assetFileId, Some("SharePoint")))
   }
 
   it should "tag each authorised consignment even when it contains no files" in {

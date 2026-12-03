@@ -293,7 +293,7 @@ class GraphQlApiServiceSpec extends BaseSpec with ResetMocksAfterEachTest {
     )(any[SttpBackend[Identity, Any]], any[ClassTag[Identity[_]]])
   }
 
-  it should "decode file metadata from the GraphQL response" in {
+  it should "decode file and consignment metadata from the GraphQL response" in {
     val server = new WireMockServer(WireMockConfiguration.options().dynamicPort())
     server.start()
     try {
@@ -311,7 +311,7 @@ class GraphQlApiServiceSpec extends BaseSpec with ResetMocksAfterEachTest {
               "fileType": "File",
               "fileMetadata": [{"name": "AssetId", "value": "$assetId"}]
             }],
-            "consignmentMetadata": []
+            "consignmentMetadata": [{"propertyName": "SourceSystem", "value": "SharePoint"}]
           }
         }
       }""")))
@@ -333,7 +333,10 @@ class GraphQlApiServiceSpec extends BaseSpec with ResetMocksAfterEachTest {
       consignment.userid shouldBe owner
       consignment.consignmentReference shouldBe "TDR-123"
       consignment.files.head.fileMetadata.head.value shouldBe assetId.toString
+      consignment.consignmentMetadata.head.propertyName shouldBe "SourceSystem"
+      consignment.consignmentMetadata.head.value shouldBe "SharePoint"
       server.verify(postRequestedFor(urlEqualTo("/graphql")).withRequestBody(containing(id.toString)))
+      server.verify(postRequestedFor(urlEqualTo("/graphql")).withRequestBody(containing("consignmentMetadata")).withRequestBody(containing("propertyName")))
     } finally server.stop()
   }
 

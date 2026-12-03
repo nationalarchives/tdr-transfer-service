@@ -17,12 +17,14 @@ class MessagesSpec extends BaseSpec {
     val sqs = mock[SQSUtils]
     when(config.externalEventHandlingQueueUrl).thenReturn("external/queue")
 
-    new Messages(sqs, config).sendIngestCompleteMessage(IngestCompleteMessage(assetId, userId, consignmentId, fileId)).unsafeRunSync()
-
-    verify(sqs).send(
-      "external/queue",
-      s"""{"properties":{"messageType":"preserve.digital.asset.ingest.complete"},"parameters":{"assetId":"$assetId","userId":"$userId","consignmentId":"$consignmentId","fileId":"$fileId"}}"""
-    )
+    List(Some("SharePoint"), None).foreach { assetSource =>
+      new Messages(sqs, config).sendIngestCompleteMessage(IngestCompleteMessage(assetId, userId, consignmentId, fileId, assetSource)).unsafeRunSync()
+      val sourceParameter = assetSource.fold("")(source => s""","assetSource":"$source"""")
+      verify(sqs).send(
+        "external/queue",
+        s"""{"properties":{"messageType":"preserve.digital.asset.ingest.complete"},"parameters":{"assetId":"$assetId","userId":"$userId","consignmentId":"$consignmentId","fileId":"$fileId"$sourceParameter}}"""
+      )
+    }
   }
 
   "'sendAggregateProcessingEventMessage'" should "send a aggregate processing event message to the correct sqs queue" in {

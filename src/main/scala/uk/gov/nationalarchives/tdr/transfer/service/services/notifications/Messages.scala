@@ -29,11 +29,13 @@ class Messages(sqsUtils: SQSUtils, sqsConfig: ApplicationConfig.Sqs)(implicit lo
   def sendIngestCompleteMessage(event: IngestCompleteMessage): IO[SendMessageResponse] = {
     val message = Json.obj(
       "properties" -> Json.obj("messageType" -> Json.fromString(IngestCompleteMessageType)),
-      "parameters" -> Json.obj(
-        "assetId" -> Json.fromString(event.assetId.toString),
-        "userId" -> Json.fromString(event.userId.toString),
-        "consignmentId" -> Json.fromString(event.consignmentId.toString),
-        "fileId" -> Json.fromString(event.fileId.toString)
+      "parameters" -> Json.fromFields(
+        List(
+          "assetId" -> Json.fromString(event.assetId.toString),
+          "userId" -> Json.fromString(event.userId.toString),
+          "consignmentId" -> Json.fromString(event.consignmentId.toString),
+          "fileId" -> Json.fromString(event.fileId.toString)
+        ) ++ event.assetSource.map(source => "assetSource" -> Json.fromString(source))
       )
     )
     for {
@@ -51,7 +53,7 @@ object Messages {
   private val IngestCompleteMessageType = "preserve.digital.asset.ingest.complete"
   private val sqsConfig = ApplicationConfig.appConfig.sqs
   private val sqsClient: SqsClient = sqs(sqsConfig.endpoint)
-  case class IngestCompleteMessage(assetId: UUID, userId: UUID, consignmentId: UUID, fileId: UUID)
+  case class IngestCompleteMessage(assetId: UUID, userId: UUID, consignmentId: UUID, fileId: UUID, assetSource: Option[String])
   case class AggregateProcessingEvent(
       metadataSourceBucket: String,
       metadataSourceObjectPrefix: String,
