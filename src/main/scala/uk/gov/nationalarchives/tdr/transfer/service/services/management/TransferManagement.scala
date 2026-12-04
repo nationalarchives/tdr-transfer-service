@@ -11,13 +11,14 @@ import uk.gov.nationalarchives.tdr.transfer.service.api.errors.{BackendError, Tr
 import uk.gov.nationalarchives.tdr.transfer.service.services.{BaseService, GraphQlApiService, S3Service}
 import uk.gov.nationalarchives.tdr.transfer.service.services.management.TransferManagement.TransferManagementInput
 import uk.gov.nationalarchives.tdr.transfer.service.services.notifications.Messages
+import uk.gov.nationalarchives.tdr.transfer.service.services.notifications.Messages.IngestCompleteMessage
 
 import java.util.UUID
 
 class TransferManagement(graphQlApiService: GraphQlApiService, messages: Messages, s3Service: S3Service, exportBucket: String)(implicit
     logger: SelfAwareStructuredLogger[IO]
 ) extends BaseService[TransferManagementInput, Unit] {
-  private case class ConsignmentAssets(reference: String, assetIds: List[UUID])
+  private case class ConsignmentAssets(reference: String, events: List[IngestCompleteMessage])
 
   private def checkExportCompleted(token: Token, transferId: UUID): IO[Unit] =
     for {
@@ -32,13 +33,15 @@ class TransferManagement(graphQlApiService: GraphQlApiService, messages: Message
     def assets(transferId: UUID): IO[ConsignmentAssets] =
       for {
         consignment <- graphQlApiService.getConsignmentExport(token, transferId)
-        assetIds <- consignment.files.filter(_.fileType.contains("File")).traverse { file =>
-          file.fileMetadata.find(_.name == "AssetId") match {
+        assetSource = consignment.consignmentMetadata.find(_.propertyName == "SourceSystem").map(_.value).filter(_.trim.nonEmpty)
+        events <- consignment.files.filter(_.fileType.contains("File")).traverse { file =>
+          val assetId = file.fileMetadata.find(_.name == "AssetId") match {
             case Some(metadata) => IO(UUID.fromString(metadata.value))
             case None           => IO.pure(file.fileId)
           }
+          assetId.map(id => IngestCompleteMessage(id, consignment.userid, transferId, file.fileId, assetSource))
         }
-      } yield ConsignmentAssets(consignment.consignmentReference, assetIds)
+      } yield ConsignmentAssets(consignment.consignmentReference, events)
 
     val transferIds = input.transferIds.distinct
     for {
@@ -46,8 +49,8 @@ class TransferManagement(graphQlApiService: GraphQlApiService, messages: Message
       consignments <- transferIds.traverse(assets)
       _ <- consignments.traverse_ { consignment =>
         for {
-          _ <- logger.info(s"Sending ingest-complete events for consignment ${consignment.reference}, ${consignment.assetIds.size} files")
-          _ <- consignment.assetIds.traverse_(messages.sendIngestCompleteMessage)
+          _ <- logger.info(s"Sending ingest-complete events for consignment ${consignment.reference}, ${consignment.events.size} files")
+          _ <- consignment.events.traverse_(messages.sendIngestCompleteMessage)
           _ <- logger.info(s"Sent ingest-complete events for consignment ${consignment.reference}")
         } yield ()
       }
