@@ -34,9 +34,6 @@ class TransferManagement(graphQlApiService: GraphQlApiService, messages: Message
       for {
         consignment <- graphQlApiService.getConsignmentExport(token, transferId)
         assetSource = consignment.consignmentMetadata.find(_.propertyName == "SourceSystem").map(_.value).filter(_.trim.nonEmpty)
-        _ <-
-          if (assetSource.isEmpty) logger.warn(s"SourceSystem metadata missing or empty for consignment $transferId; omitting assetSource from ingest-complete events")
-          else IO.unit
         events <- consignment.files.filter(_.fileType.contains("File")).traverse { file =>
           val assetId = file.fileMetadata.find(_.name == "AssetId") match {
             case Some(metadata) => IO(UUID.fromString(metadata.value))

@@ -48,10 +48,7 @@ object TransferServiceServer extends IOApp {
   }
 
   private[api] def routesFor(blocks: FeatureAccessBlocks): HttpRoutes[IO] = {
-    val otherRoutes = loadController.routes <+> transferErrorsController.routes
-    lazy val filteredDocumentationRoutes = Http4sServerInterpreter[IO]().toRoutes(
-      SwaggerInterpreter().fromEndpoints[IO](loadController.endpoints ++ transferErrorsController.endpoints, openApiInfo)
-    )
+    val coreRoutes = loadController.routes <+> transferErrorsController.routes
     lazy val documentationRoutes = Http4sServerInterpreter[IO]().toRoutes(
       SwaggerInterpreter().fromEndpoints[IO](loadController.endpoints ++ transferErrorsController.endpoints ++ transferManagementController.endpoints, openApiInfo)
     )
@@ -59,13 +56,13 @@ object TransferServiceServer extends IOApp {
     blocks match {
       case _ if blocks.blockServiceEndpoints                               => healthCheckRoute
       case _ if blocks.blockApiDocumentation && blocks.blockIngestComplete =>
-        otherRoutes <+> healthCheckRoute
+        coreRoutes <+> healthCheckRoute
       case _ if blocks.blockApiDocumentation =>
-        otherRoutes <+> transferManagementController.routes <+> healthCheckRoute
+        coreRoutes <+> transferManagementController.routes <+> healthCheckRoute
       case _ if blocks.blockIngestComplete =>
-        filteredDocumentationRoutes <+> otherRoutes <+> healthCheckRoute
+        documentationRoutes <+> coreRoutes <+> healthCheckRoute
       case _ =>
-        documentationRoutes <+> otherRoutes <+> transferManagementController.routes <+> healthCheckRoute
+        documentationRoutes <+> coreRoutes <+> transferManagementController.routes <+> healthCheckRoute
     }
   }
 

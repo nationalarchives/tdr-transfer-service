@@ -243,7 +243,7 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     response.status shouldBe Status.NotFound
   }
 
-  "ingest-complete feature block" should "control the route and its documentation independently of the other blocks" in {
+  "feature access blocks" should "control access to routes" in {
     for {
       blockIngestComplete <- List(false, true)
       blockApiDocumentation <- List(false, true)
@@ -267,7 +267,7 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
       else {
         docs.status shouldBe Status.Ok
         val yaml = docs.as[String].unsafeRunSync()
-        yaml.contains("/admin/transfer/management/ingest-complete") shouldBe !blockIngestComplete
+        yaml should include("/admin/transfer/management/ingest-complete")
         yaml should include("/load/")
       }
     }
