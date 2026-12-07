@@ -49,7 +49,7 @@ class TransferErrorsController(
   val getErrorsRoute: HttpRoutes[IO] =
     routesWithAuthorisation(
       getErrorsEndpoint,
-      (ac: AuthenticatedContext, input: TransferErrorsEndpointInput) => authorisationFunc(AuthorisationInput(ac.token, Some(input._2), None, TransferFunction.Errors)),
+      (ac: AuthenticatedContext, input: TransferErrorsEndpointInput) => authorisationFunc(AuthorisationInput(ac.token, Set(input._2), None, TransferFunction.Errors)),
       resultFunc
     )
 }

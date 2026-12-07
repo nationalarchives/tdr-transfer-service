@@ -79,21 +79,21 @@ class LoadController(
   val configurationRoute: HttpRoutes[IO] =
     routesWithAuthorisation(
       configurationEndpoint,
-      (ac: AuthenticatedContext, input: ConfigurationEndpointInput) => authorisationFunc(AuthorisationInput(ac.token, None, Some(input), Load)),
+      (ac: AuthenticatedContext, input: ConfigurationEndpointInput) => authorisationFunc(AuthorisationInput(ac.token, Set(), Some(input), Load)),
       (_, input: ConfigurationEndpointInput) => dataLoadConfiguration.result(input)
     )
 
   val initiateLoadRoute: HttpRoutes[IO] =
     routesWithAuthorisation(
       initiateLoadEndpoint,
-      (ac: AuthenticatedContext, input: InitiateEndpointInput) => authorisationFunc(AuthorisationInput(ac.token, input._2, Some(input._1), Load)),
+      (ac: AuthenticatedContext, input: InitiateEndpointInput) => authorisationFunc(AuthorisationInput(ac.token, input._2.toSet, Some(input._1), Load)),
       (token: Token, input: InitiateEndpointInput) => dataLoadInitiation.result(DataLoadInitiationInput(token, input._1, input._2))
     )
 
   val completeLoadRoute: HttpRoutes[IO] =
     routesWithAuthorisation(
       completeLoadEndpoint,
-      (ac: AuthenticatedContext, input: CompleteEndpointInput) => authorisationFunc(AuthorisationInput(ac.token, Some(input._2), Some(input._1), Load)),
+      (ac: AuthenticatedContext, input: CompleteEndpointInput) => authorisationFunc(AuthorisationInput(ac.token, Set(input._2), Some(input._1), Load)),
       (token: Token, input: CompleteEndpointInput) => dataLoadProcessor.result(DataLoadProcessorInput(DataLoadProcessorEvent(input._1, input._2, input._3, input._4), token))
     )
 }

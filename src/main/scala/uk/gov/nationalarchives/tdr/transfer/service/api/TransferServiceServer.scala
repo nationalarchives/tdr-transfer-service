@@ -15,7 +15,8 @@ import sttp.client3.{HttpURLConnectionBackend, Identity, SttpBackend}
 import sttp.tapir.server.http4s.Http4sServerInterpreter
 import sttp.tapir.swagger.bundle.SwaggerInterpreter
 import uk.gov.nationalarchives.tdr.keycloak.TdrKeycloakDeployment
-import uk.gov.nationalarchives.tdr.transfer.service.api.controllers.{LoadController, TransferErrorsController}
+import uk.gov.nationalarchives.tdr.transfer.service.ApplicationConfig.FeatureAccessBlocks
+import uk.gov.nationalarchives.tdr.transfer.service.api.controllers.{LoadController, TransferErrorsController, TransferManagementController}
 import uk.gov.nationalarchives.tdr.transfer.service.{ApplicationConfig, TransportLayerSecurity}
 
 import scala.concurrent.duration.DurationInt
@@ -39,25 +40,33 @@ object TransferServiceServer extends IOApp {
   private val openApiInfo: Info = Info(infoTitle, infoVersion, description = infoDescription)
   private val loadController = LoadController()
   private val transferErrorsController = TransferErrorsController()
+  private val transferManagementController = TransferManagementController()
   private val tls = TransportLayerSecurity()
-
-  private val documentationEndpoints =
-    SwaggerInterpreter().fromEndpoints[IO](loadController.endpoints ++ transferErrorsController.endpoints, openApiInfo)
 
   val healthCheckRoute: HttpRoutes[IO] = HttpRoutes.of[IO] { case GET -> Root / "healthcheck" =>
     Ok("Healthy")
   }
 
-  private val featureAccessBlocks = appConfig.featureAccessBlocks
+  private[api] def routesFor(blocks: FeatureAccessBlocks): HttpRoutes[IO] = {
+    val coreRoutes = loadController.routes <+> transferErrorsController.routes
+    lazy val documentationRoutes = Http4sServerInterpreter[IO]().toRoutes(
+      SwaggerInterpreter().fromEndpoints[IO](loadController.endpoints ++ transferErrorsController.endpoints ++ transferManagementController.endpoints, openApiInfo)
+    )
 
-  val allRoutes = featureAccessBlocks match {
-    case _ if featureAccessBlocks.blockServiceEndpoints => healthCheckRoute
-    case _ if featureAccessBlocks.blockApiDocumentation =>
-      loadController.routes <+> transferErrorsController.routes <+> healthCheckRoute
-    case _ =>
-      Http4sServerInterpreter[IO]().toRoutes(documentationEndpoints) <+> loadController.routes <+>
-        transferErrorsController.routes <+> healthCheckRoute
+    blocks match {
+      case _ if blocks.blockServiceEndpoints                               => healthCheckRoute
+      case _ if blocks.blockApiDocumentation && blocks.blockIngestComplete =>
+        coreRoutes <+> healthCheckRoute
+      case _ if blocks.blockApiDocumentation =>
+        coreRoutes <+> transferManagementController.routes <+> healthCheckRoute
+      case _ if blocks.blockIngestComplete =>
+        documentationRoutes <+> coreRoutes <+> healthCheckRoute
+      case _ =>
+        documentationRoutes <+> coreRoutes <+> transferManagementController.routes <+> healthCheckRoute
+    }
   }
+
+  val allRoutes: HttpRoutes[IO] = routesFor(appConfig.featureAccessBlocks)
 
   private def throttleService(service: HttpApp[IO]): IO[HttpApp[IO]] = Throttle.httpApp[IO](
     amount = appConfig.transferServiceApi.throttleAmount,

@@ -3,6 +3,7 @@ package uk.gov.nationalarchives.tdr.transfer.service.api
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import com.comcast.ip4s.Port
+import com.github.tomakehurst.wiremock.client.WireMock._
 import io.circe.Json
 import io.circe.generic.codec.DerivedAsObjectCodec.deriveCodec
 import io.circe.syntax._
@@ -16,12 +17,14 @@ import org.typelevel.ci.CIString
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.{SeriesType, UploadType}
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusValues.CompletedValue
 import uk.gov.nationalarchives.tdr.schema.generated.ExcludedFilenames
-import uk.gov.nationalarchives.tdr.transfer.service.TestUtils.{invalidToken, userId, validUserToken}
+import uk.gov.nationalarchives.tdr.transfer.service.ApplicationConfig
+import uk.gov.nationalarchives.tdr.transfer.service.TestUtils.{invalidToken, transferServiceUserId, userId, validClientToken, validUserToken}
 import uk.gov.nationalarchives.tdr.transfer.service.TransportLayerSecurity
 import uk.gov.nationalarchives.tdr.transfer.service.api.auth.Authorisation
 import uk.gov.nationalarchives.tdr.transfer.service.api.auth.Authorisation.AuthorisationInput
-import uk.gov.nationalarchives.tdr.transfer.service.api.controllers.{LoadController, TransferErrorsController}
-import uk.gov.nationalarchives.tdr.transfer.service.api.errors.AuthenticationError
+import uk.gov.nationalarchives.tdr.transfer.service.api.controllers.{LoadController, TransferErrorsController, TransferManagementController}
+import uk.gov.nationalarchives.tdr.transfer.service.api.errors.{AuthenticationError, AuthorisationError, TransferStateError}
+import uk.gov.nationalarchives.tdr.transfer.service.api.model.Common.TransferFunction.Management
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.LoadModel._
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.SourceSystem.SourceSystemEnum
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.TransferErrorResultsModel.TransferErrorsResults
@@ -29,6 +32,8 @@ import uk.gov.nationalarchives.tdr.transfer.service.services.ExternalServicesSpe
 import uk.gov.nationalarchives.tdr.transfer.service.services.dataload.{DataLoadConfiguration, DataLoadInitiation, DataLoadProcessor}
 import uk.gov.nationalarchives.tdr.transfer.service.services.errors.TransferErrors
 import uk.gov.nationalarchives.tdr.transfer.service.services.errors.TransferErrors.TransferErrorsInput
+import uk.gov.nationalarchives.tdr.transfer.service.services.management.TransferManagement
+import uk.gov.nationalarchives.tdr.transfer.service.services.management.TransferManagement.TransferManagementInput
 
 import java.io.IOException
 import java.net.URI
@@ -44,6 +49,84 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
   private val invalidTokenExpectedResponse = Json.obj(
     "message" := "Invalid token issuer. Expected 'http://localhost:8000/auth/realms/tdr'"
   )
+
+  private def managementRequest(body: String, role: String = "data_load_access"): Request[IO] =
+    Request[IO](Method.POST, uri"/admin/transfer/management/ingest-complete")
+      .withEntity(body)
+      .putHeaders(
+        Header.Raw(CIString("Authorization"), validClientToken(role = role).toString),
+        Header.Raw(CIString("Content-Type"), "application/json")
+      )
+
+  "'transfer management' endpoint" should "authorise and process UUID transfer IDs" in {
+    val service = mock[TransferManagement]
+    val auth = mock[Authorisation]
+    when(auth.endpointAuthorisation(any[AuthorisationInput])).thenReturn(IO.unit)
+    when(service.result(any[TransferManagementInput])).thenReturn(IO.pure(Right(())))
+    val routes = new TransferManagementController(service, auth).routes.orNotFound
+    val response = routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync()
+    response.status shouldBe Status.Ok
+    checkValidResponseHeaders(response.headers, expectedHeaderCount = 5)
+    val authInput = org.mockito.ArgumentCaptor.forClass(classOf[AuthorisationInput])
+    verify(auth).endpointAuthorisation(authInput.capture())
+    authInput.getValue.transferIds shouldBe Set(UUID.fromString(transferId))
+    authInput.getValue.transferFunction shouldBe Management
+    val serviceInput = org.mockito.ArgumentCaptor.forClass(classOf[TransferManagementInput])
+    verify(service).result(serviceInput.capture())
+    serviceInput.getValue.transferIds shouldBe List(UUID.fromString(transferId))
+  }
+
+  it should "reject reference strings" in {
+    val service = mock[TransferManagement]
+    val auth = mock[Authorisation]
+    val routes = new TransferManagementController(service, auth).routes.orNotFound
+    routes(managementRequest("""["TDR-2025-ABCD"]""")).unsafeRunSync().status shouldBe Status.BadRequest
+    verify(service, never).result(any[TransferManagementInput])
+  }
+
+  it should "prevent processing when authorisation fails" in {
+    val service = mock[TransferManagement]
+    val auth = mock[Authorisation]
+    when(auth.endpointAuthorisation(any[AuthorisationInput])).thenReturn(IO.raiseError(AuthorisationError("Access denied")))
+    val routes = new TransferManagementController(service, auth).routes.orNotFound
+    routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync().status shouldBe Status.Forbidden
+    verify(service, never).result(any[TransferManagementInput])
+  }
+
+  it should "return forbidden when the consignment has not been successfully exported" in {
+    val service = mock[TransferManagement]
+    val auth = mock[Authorisation]
+    val message = s"Consignment $transferId has not been successfully exported"
+    when(auth.endpointAuthorisation(any[AuthorisationInput])).thenReturn(IO.unit)
+    when(service.result(any[TransferManagementInput])).thenReturn(IO.raiseError(TransferStateError(message)))
+    val routes = new TransferManagementController(service, auth).routes.orNotFound
+    val response = routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync()
+    response.status shouldBe Status.Forbidden
+    response.as[Json].unsafeRunSync() shouldBe Json.obj("message" := message)
+  }
+
+  it should "process a client request when the consignment API grants access" in {
+    graphqlOkJson(UUID.fromString(transferId))
+    val service = mock[TransferManagement]
+    when(service.result(any[TransferManagementInput])).thenReturn(IO.pure(Right(())))
+    val routes = new TransferManagementController(service, Authorisation()).routes.orNotFound
+
+    routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync().status shouldBe Status.Ok
+    val serviceInput = org.mockito.ArgumentCaptor.forClass(classOf[TransferManagementInput])
+    verify(service).result(serviceInput.capture())
+    serviceInput.getValue.transferIds shouldBe List(UUID.fromString(transferId))
+  }
+
+  it should "prevent processing when the consignment API denies access" in {
+    wiremockGraphqlServer.stubFor(post(urlEqualTo(graphQlPath)).willReturn(aResponse().withStatus(403)))
+    val service = mock[TransferManagement]
+    val routes = new TransferManagementController(service, Authorisation()).routes.orNotFound
+
+    val response = routes(managementRequest(s"""["$transferId"]""", role = "unrelated_role")).unsafeRunSync()
+    response.status shouldBe Status.Forbidden
+    response.as[Json].unsafeRunSync() shouldBe Json.obj("message" := s"User $transferServiceUserId does not have access to consignment: $transferId")
+    verify(service, never).result(any[TransferManagementInput])
+  }
 
   "'healthcheck' endpoint" should "return 200 if server running" in {
     val getHealthCheck = Request[IO](Method.GET, uri"/healthcheck")
@@ -160,6 +243,36 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     response.status shouldBe Status.NotFound
   }
 
+  "feature access blocks" should "control access to routes" in {
+    for {
+      blockIngestComplete <- List(false, true)
+      blockApiDocumentation <- List(false, true)
+      blockServiceEndpoints <- List(false, true)
+    } {
+      val blocks = ApplicationConfig.appConfig.featureAccessBlocks.copy(
+        blockIngestComplete = blockIngestComplete,
+        blockApiDocumentation = blockApiDocumentation,
+        blockServiceEndpoints = blockServiceEndpoints
+      )
+      val app = TransferServiceServer.routesFor(blocks).orNotFound
+      val management = app(Request[IO](Method.POST, uri"/admin/transfer/management/ingest-complete")).unsafeRunSync()
+      val otherEndpoint = app(Request[IO](Method.GET, uri"/load/sharepoint/configuration")).unsafeRunSync()
+      val health = app(Request[IO](Method.GET, uri"/healthcheck")).unsafeRunSync()
+      val docs = app(Request[IO](Method.GET, uri"/docs/docs.yaml")).unsafeRunSync()
+
+      management.status shouldBe (if (blockServiceEndpoints || blockIngestComplete) Status.NotFound else Status.Unauthorized)
+      otherEndpoint.status shouldBe (if (blockServiceEndpoints) Status.NotFound else Status.Unauthorized)
+      health.status shouldBe Status.Ok
+      if (blockServiceEndpoints || blockApiDocumentation) docs.status shouldBe Status.NotFound
+      else {
+        docs.status shouldBe Status.Ok
+        val yaml = docs.as[String].unsafeRunSync()
+        yaml should include("/admin/transfer/management/ingest-complete")
+        yaml should include("/load/")
+      }
+    }
+  }
+
   def generateUri(uriString: String): Uri = {
     Uri.fromString(uriString).fold(e => throw new RuntimeException(e.message), uri => uri)
   }
@@ -169,8 +282,8 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     (SourceSystemEnum.SharePoint.toString.toLowerCase, 11)
   )
 
-  private def checkValidResponseHeaders(headers: Headers) = {
-    headers.headers.size shouldBe 7
+  private def checkValidResponseHeaders(headers: Headers, expectedHeaderCount: Int = 7) = {
+    headers.headers.size shouldBe expectedHeaderCount
     headers.get(CIString("X-Content-Type-Options")).get.head.value shouldBe "nosniff"
     headers.get(CIString("Strict-Transport-Security")).get.head.value shouldBe "max-age=31536000; includeSubDomains"
     headers.get(CIString("X-Frame-Options")).get.head.value shouldBe "DENY"
