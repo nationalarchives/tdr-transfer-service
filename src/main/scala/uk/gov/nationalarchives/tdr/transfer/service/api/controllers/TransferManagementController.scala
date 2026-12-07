@@ -20,7 +20,7 @@ import java.util.UUID
 class TransferManagementController(management: TransferManagement, authorisationModule: Authorisation) extends BaseController {
   override val authorisation: Authorisation = authorisationModule
 
-  private val ingestCompleteEndpoint: PartialServerEndpoint[String, AuthenticatedContext, IngestCompleteEndpointInput, BackendError, Unit, Any, IO] = securedWithBearer.post
+  private val ingestCompleteEndpoint: PartialServerEndpoint[String, AuthenticatedContext, IngestCompleteEndpointInput, BackendError, Unit, Any, IO] = securedWithTransferAdvisorBearer.post
     .summary("Send ingest-complete events and tag BagIt packages for consignments")
     .in("admin" / "transfer" / s"${TransferFunction.Management}" / s"${TransferManagementFunction.IngestComplete}")
     .in(jsonBody[IngestCompleteEndpointInput])
