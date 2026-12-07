@@ -7,7 +7,8 @@ import pureconfig.generic.auto._
 object ApplicationConfig {
   implicit def hint[A]: ProductHint[A] = ProductHint[A](ConfigFieldMapping(CamelCase, CamelCase))
 
-  case class TransferServiceApi(port: Int, throttleAmount: Int, throttlePerMs: Int, logHeaders: Boolean, logBody: Boolean)
+  case class Tls(keyStorePath: String)
+  case class TransferServiceApi(port: Int, throttleAmount: Int, throttlePerMs: Int, logHeaders: Boolean, logBody: Boolean, tls: Tls)
   case class ConsignmentApi(url: String, consignmentsPaginationLimit: Int)
   case class Auth(url: String, realm: String)
   case class S3(
@@ -18,6 +19,7 @@ object ApplicationConfig {
       recordsUploadBucketName: String,
       endpoint: String,
       transferErrorsBucketName: String,
+      consignmentExportBucketName: String,
       aclHeaderValue: String,
       ifNoneMatchHeaderValue: String
   )
@@ -31,9 +33,16 @@ object ApplicationConfig {
       overrideIncludeTopLevelFolder: Boolean
   )
   case class Cors(permittedOrigins: List[String])
-  case class Sqs(endpoint: String, aggregateProcessingQueueUrl: String)
-  case class FeatureAccessBlocks(blockApiDocumentation: Boolean, blockTdrCustomTags: Boolean, blockServiceEndpoints: Boolean)
-  case class ErrorMessagePatterns(consignmentAccessDenied: String, inCorrectUploadState: String, transfersWithoutSeries: String)
+  case class Sqs(endpoint: String, aggregateProcessingQueueUrl: String, externalEventHandlingQueueUrl: String)
+  case class Tags(dr2IngestKey: String, dr2IngestValue: String)
+  case class FeatureAccessBlocks(blockApiDocumentation: Boolean, blockTdrCustomTags: Boolean, blockServiceEndpoints: Boolean, blockIngestComplete: Boolean)
+  case class ErrorMessagePatterns(
+      consignmentAccessDenied: String,
+      inCorrectUploadState: String,
+      transfersWithoutSeries: String,
+      functionAccessDenied: String
+  )
+  case class FeatureAccessControls(sharePointUpload: Boolean, transferErrors: Boolean)
 
   case class Configuration(
       auth: Auth,
@@ -44,8 +53,10 @@ object ApplicationConfig {
       transferConfiguration: TransferConfiguration,
       cors: Cors,
       sqs: Sqs,
+      tags: Tags,
       featureAccessBlocks: FeatureAccessBlocks,
-      errorMessagePatterns: ErrorMessagePatterns
+      errorMessagePatterns: ErrorMessagePatterns,
+      featureAccessControls: FeatureAccessControls
   )
 
   val appConfig: Configuration = ConfigSource.default.load[Configuration] match {

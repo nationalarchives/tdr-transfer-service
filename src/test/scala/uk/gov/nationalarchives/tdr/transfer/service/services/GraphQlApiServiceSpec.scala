@@ -1,11 +1,15 @@
 package uk.gov.nationalarchives.tdr.transfer.service.services
 
 import cats.effect.unsafe.implicits.global
+import com.github.tomakehurst.wiremock.WireMockServer
+import com.github.tomakehurst.wiremock.client.WireMock._
+import com.github.tomakehurst.wiremock.core.WireMockConfiguration
 import com.nimbusds.oauth2.sdk.token.BearerAccessToken
 import graphql.codegen.AddConsignment.addConsignment.AddConsignment
 import graphql.codegen.AddConsignment.{addConsignment => ac}
 import graphql.codegen.AddOrUpdateConsignmenetMetadata.{addOrUpdateConsignmentMetadata => acm}
 import graphql.codegen.GetConsignment.{getConsignment => gc}
+import graphql.codegen.GetConsignmentExport.{getConsignmentForExport => exportQuery}
 import graphql.codegen.GetConsignmentStatus.getConsignmentStatus.GetConsignment.ConsignmentStatuses
 import graphql.codegen.GetConsignmentStatus.getConsignmentStatus.{GetConsignment => consignmentStatus}
 import graphql.codegen.GetConsignmentStatus.{getConsignmentStatus => getStatus}
@@ -45,6 +49,7 @@ class GraphQlApiServiceSpec extends BaseSpec with ResetMocksAfterEachTest {
   val getConsignmentClient: GraphQLClient[gc.Data, gc.Variables] = mock[GraphQLClient[gc.Data, gc.Variables]]
   val updateConsignmentStatusClient: GraphQLClient[ucs.Data, ucs.Variables] = mock[GraphQLClient[ucs.Data, ucs.Variables]]
   val consignmentsClient: GraphQLClient[gcs.Data, gcs.Variables] = mock[GraphQLClient[gcs.Data, gcs.Variables]]
+  val exportClient: GraphQLClient[exportQuery.Data, exportQuery.Variables] = mock[GraphQLClient[exportQuery.Data, exportQuery.Variables]]
   val consignmentId = "6e3b76c4-1745-4467-8ac5-b4dd736e1b3e"
   val userId: UUID = UUID.fromString("4ab14990-ed63-4615-8336-56fbb9960300")
   val consignmentMetadataData = acm.AddOrUpdateConsignmentMetadata(UUID.fromString(consignmentId), "SourceSystem", SourceSystemEnum.SharePoint.toString)
@@ -270,6 +275,71 @@ class GraphQlApiServiceSpec extends BaseSpec with ResetMocksAfterEachTest {
     exception.getMessage should equal(s"Unable to update status for consignment: $consignmentId")
   }
 
+  "getConsignmentExport" should "return the consignment using the supplied transfer ID" in {
+    val id = UUID.fromString(consignmentId)
+    val consignment = mock[exportQuery.GetConsignment]
+    val data = exportQuery.Data(Some(consignment))
+    when(
+      exportClient.getResult[Identity](any[BearerAccessToken], any[Document], any[Option[exportQuery.Variables]])(
+        any[SttpBackend[Identity, Any]],
+        any[ClassTag[Identity[_]]]
+      )
+    ).thenReturn(Future.successful(GraphQlResponse(Some(data), Nil)))
+    createService().getConsignmentExport(mockKeycloakToken, id).unsafeRunSync() shouldBe consignment
+    verify(exportClient).getResult[Identity](
+      any[BearerAccessToken],
+      org.mockito.ArgumentMatchers.eq(exportQuery.document),
+      org.mockito.ArgumentMatchers.eq(Some(exportQuery.Variables(id)))
+    )(any[SttpBackend[Identity, Any]], any[ClassTag[Identity[_]]])
+  }
+
+  it should "decode file and consignment metadata from the GraphQL response" in {
+    val server = new WireMockServer(WireMockConfiguration.options().dynamicPort())
+    server.start()
+    try {
+      val id = UUID.randomUUID()
+      val owner = UUID.randomUUID()
+      val fileId = UUID.randomUUID()
+      val assetId = UUID.randomUUID()
+      server.stubFor(post(urlEqualTo("/graphql")).willReturn(okJson(s"""{
+        "data": {
+          "getConsignment": {
+            "userid": "$owner",
+            "consignmentReference": "TDR-123",
+            "files": [{
+              "fileId": "$fileId",
+              "fileType": "File",
+              "fileMetadata": [{"name": "AssetId", "value": "$assetId"}]
+            }],
+            "consignmentMetadata": [{"propertyName": "SourceSystem", "value": "SharePoint"}]
+          }
+        }
+      }""")))
+      val token = mock[Token]
+      when(token.bearerAccessToken).thenReturn(new BearerAccessToken("test-token"))
+      val client = new GraphQLClient[exportQuery.Data, exportQuery.Variables](s"${server.baseUrl()}/graphql")
+      val service = GraphQlApiService(
+        addConsignmentClient,
+        consignmentMetadataClient,
+        startUploadClient,
+        existingConsignmentClient,
+        consignmentStateClient,
+        getConsignmentClient,
+        updateConsignmentStatusClient,
+        consignmentsClient,
+        client
+      )
+      val consignment = service.getConsignmentExport(token, id).unsafeRunSync()
+      consignment.userid shouldBe owner
+      consignment.consignmentReference shouldBe "TDR-123"
+      consignment.files.head.fileMetadata.head.value shouldBe assetId.toString
+      consignment.consignmentMetadata.head.propertyName shouldBe "SourceSystem"
+      consignment.consignmentMetadata.head.value shouldBe "SharePoint"
+      server.verify(postRequestedFor(urlEqualTo("/graphql")).withRequestBody(containing(id.toString)))
+      server.verify(postRequestedFor(urlEqualTo("/graphql")).withRequestBody(containing("consignmentMetadata")).withRequestBody(containing("propertyName")))
+    } finally server.stop()
+  }
+
   private def createService(): GraphQlApiService = {
     GraphQlApiService
       .apply(
@@ -280,7 +350,8 @@ class GraphQlApiServiceSpec extends BaseSpec with ResetMocksAfterEachTest {
         consignmentStateClient,
         getConsignmentClient,
         updateConsignmentStatusClient,
-        consignmentsClient
+        consignmentsClient,
+        exportClient
       )
   }
 

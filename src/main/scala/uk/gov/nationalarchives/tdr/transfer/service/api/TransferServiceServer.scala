@@ -5,6 +5,7 @@ import cats.implicits.toSemigroupKOps
 import com.comcast.ip4s.{IpLiteralSyntax, Port}
 import org.http4s.dsl.io._
 import org.http4s.ember.server.EmberServerBuilder
+import org.http4s.server.Server
 import org.http4s.server.middleware.{Logger, Throttle}
 import org.http4s.{HttpApp, HttpRoutes}
 import org.typelevel.log4cats.SelfAwareStructuredLogger
@@ -14,8 +15,9 @@ import sttp.client3.{HttpURLConnectionBackend, Identity, SttpBackend}
 import sttp.tapir.server.http4s.Http4sServerInterpreter
 import sttp.tapir.swagger.bundle.SwaggerInterpreter
 import uk.gov.nationalarchives.tdr.keycloak.TdrKeycloakDeployment
-import uk.gov.nationalarchives.tdr.transfer.service.ApplicationConfig
-import uk.gov.nationalarchives.tdr.transfer.service.api.controllers.{LoadController, TransferErrorsController}
+import uk.gov.nationalarchives.tdr.transfer.service.ApplicationConfig.FeatureAccessBlocks
+import uk.gov.nationalarchives.tdr.transfer.service.api.controllers.{LoadController, TransferErrorsController, TransferManagementController}
+import uk.gov.nationalarchives.tdr.transfer.service.{ApplicationConfig, TransportLayerSecurity}
 
 import scala.concurrent.duration.DurationInt
 
@@ -38,24 +40,33 @@ object TransferServiceServer extends IOApp {
   private val openApiInfo: Info = Info(infoTitle, infoVersion, description = infoDescription)
   private val loadController = LoadController()
   private val transferErrorsController = TransferErrorsController()
-
-  private val documentationEndpoints =
-    SwaggerInterpreter().fromEndpoints[IO](loadController.endpoints ++ transferErrorsController.endpoints, openApiInfo)
+  private val transferManagementController = TransferManagementController()
+  private val tls = TransportLayerSecurity()
 
   val healthCheckRoute: HttpRoutes[IO] = HttpRoutes.of[IO] { case GET -> Root / "healthcheck" =>
     Ok("Healthy")
   }
 
-  private val featureAccessBlocks = appConfig.featureAccessBlocks
+  private[api] def routesFor(blocks: FeatureAccessBlocks): HttpRoutes[IO] = {
+    val coreRoutes = loadController.routes <+> transferErrorsController.routes
+    lazy val documentationRoutes = Http4sServerInterpreter[IO]().toRoutes(
+      SwaggerInterpreter().fromEndpoints[IO](loadController.endpoints ++ transferErrorsController.endpoints ++ transferManagementController.endpoints, openApiInfo)
+    )
 
-  val allRoutes = featureAccessBlocks match {
-    case _ if featureAccessBlocks.blockServiceEndpoints => healthCheckRoute
-    case _ if featureAccessBlocks.blockApiDocumentation =>
-      loadController.routes <+> transferErrorsController.routes <+> healthCheckRoute
-    case _ =>
-      Http4sServerInterpreter[IO]().toRoutes(documentationEndpoints) <+> loadController.routes <+>
-        transferErrorsController.routes <+> healthCheckRoute
+    blocks match {
+      case _ if blocks.blockServiceEndpoints                               => healthCheckRoute
+      case _ if blocks.blockApiDocumentation && blocks.blockIngestComplete =>
+        coreRoutes <+> healthCheckRoute
+      case _ if blocks.blockApiDocumentation =>
+        coreRoutes <+> transferManagementController.routes <+> healthCheckRoute
+      case _ if blocks.blockIngestComplete =>
+        documentationRoutes <+> coreRoutes <+> healthCheckRoute
+      case _ =>
+        documentationRoutes <+> coreRoutes <+> transferManagementController.routes <+> healthCheckRoute
+    }
   }
+
+  val allRoutes: HttpRoutes[IO] = routesFor(appConfig.featureAccessBlocks)
 
   private def throttleService(service: HttpApp[IO]): IO[HttpApp[IO]] = Throttle.httpApp[IO](
     amount = appConfig.transferServiceApi.throttleAmount,
@@ -72,13 +83,19 @@ object TransferServiceServer extends IOApp {
   private val transferServiceServer = for {
     httpApp <- Resource.eval(throttleService(allRoutes.orNotFound))
     finalApp = Logger.httpApp(logHeaders = serviceConfig.logHeaders, logBody = serviceConfig.logBody, logAction = Some(logAction))(httpApp)
-    server <- EmberServerBuilder
-      .default[IO]
-      .withHost(ipv4"0.0.0.0")
-      .withPort(apiPort)
-      .withHttpApp(finalApp)
-      .build
+    server <- serverResource(finalApp, apiPort, tls)
   } yield server
+
+  private[api] def serverResource(httpApp: HttpApp[IO], port: Port, tls: TransportLayerSecurity): Resource[IO, Server] =
+    Resource.eval(tls.context).flatMap { context =>
+      EmberServerBuilder
+        .default[IO]
+        .withHost(ipv4"0.0.0.0")
+        .withPort(port)
+        .withHttpApp(httpApp)
+        .withTLS(context)
+        .build
+    }
 
   override def run(args: List[String]): IO[ExitCode] = {
     transferServiceServer.use(_ => IO.never).as(ExitCode.Success)

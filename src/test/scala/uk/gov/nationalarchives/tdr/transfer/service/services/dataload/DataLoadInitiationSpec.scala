@@ -11,10 +11,11 @@ import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.{SeriesType
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusValues.CompletedValue
 import uk.gov.nationalarchives.tdr.keycloak.Token
 import uk.gov.nationalarchives.tdr.transfer.service.BaseSpec
-import uk.gov.nationalarchives.tdr.transfer.service.api.errors.ErrorHandler
+import uk.gov.nationalarchives.tdr.transfer.service.api.errors.{ErrorHandler, SeriesAssignmentError, TransferStateError}
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.LoadModel.{AWSS3LoadDestination, LoadDetails}
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.SourceSystem.SourceSystemEnum
 import uk.gov.nationalarchives.tdr.transfer.service.services.GraphQlApiService
+import uk.gov.nationalarchives.tdr.transfer.service.services.dataload.DataLoadInitiation.DataLoadInitiationInput
 
 import java.time.{LocalDateTime, ZoneId, ZonedDateTime}
 import java.util.UUID
@@ -26,7 +27,6 @@ class DataLoadInitiationSpec extends BaseSpec {
   private val consignmentId = UUID.fromString("6e3b76c4-1745-4467-8ac5-b4dd736e1b3e")
   private val userId = UUID.randomUUID()
   private val sharePointSourceSystem = SourceSystemEnum.SharePoint
-  private val nonSharePointSourceSystem = SourceSystemEnum.HardDrive
   private val someDateTime: ZonedDateTime = ZonedDateTime.of(LocalDateTime.of(2022, 3, 10, 1, 0), ZoneId.systemDefault())
 
   private val stubbedStatuses = List(Node.ConsignmentStatuses(UUID.randomUUID(), consignmentId, SeriesType.id, CompletedValue.value, someDateTime, None))
@@ -36,8 +36,8 @@ class DataLoadInitiationSpec extends BaseSpec {
     val addConsignmentResponse = AddConsignment(Some(consignmentId), None, "Consignment-Ref")
     val mockGraphQlApiService = mock[GraphQlApiService]
 
-    when(mockGraphQlApiService.addConsignment(mockToken, nonSharePointSourceSystem)).thenReturn(IO(addConsignmentResponse))
-    when(mockGraphQlApiService.startUpload(mockToken, consignmentId, None, None)).thenReturn(IO("response string"))
+    when(mockGraphQlApiService.addConsignment(mockToken, sharePointSourceSystem)).thenReturn(IO(addConsignmentResponse))
+    when(mockGraphQlApiService.startUpload(mockToken, consignmentId, None, Some(true))).thenReturn(IO("response string"))
     when(mockGraphQlApiService.getAllUserConsignments(any[Token])).thenReturn(IO(stubbedNodes()))
     when(mockToken.bearerAccessToken).thenReturn(mockBearerAccessToken)
     when(mockToken.bearerAccessToken.getValue).thenReturn("some value")
@@ -46,16 +46,16 @@ class DataLoadInitiationSpec extends BaseSpec {
     val expectedResult = LoadDetails(
       consignmentId,
       "Consignment-Ref",
-      AWSS3LoadDestination("aws-region", "s3BucketNameRecordsArn", "s3BucketNameRecordsName", s"$userId/$nonSharePointSourceSystem/$consignmentId/records"),
-      AWSS3LoadDestination("aws-region", "s3BucketNameMetadataArn", "s3BucketNameMetadataName", s"$userId/$nonSharePointSourceSystem/$consignmentId/metadata")
+      AWSS3LoadDestination("aws-region", "s3BucketNameRecordsArn", "s3BucketNameRecordsName", s"$userId/$sharePointSourceSystem/$consignmentId/records"),
+      AWSS3LoadDestination("aws-region", "s3BucketNameMetadataArn", "s3BucketNameMetadataName", s"$userId/$sharePointSourceSystem/$consignmentId/metadata")
     )
 
-    val service = new DataLoadInitiation(mockGraphQlApiService, new ErrorHandler())
-    val result = service.initiateConsignmentLoad(mockToken, nonSharePointSourceSystem).unsafeRunSync()
+    val service = new DataLoadInitiation(mockGraphQlApiService)
+    val result = service.result(DataLoadInitiationInput(mockToken, sharePointSourceSystem)).unsafeRunSync()
     result shouldBe Right(expectedResult)
     verify(mockGraphQlApiService, times(1)).getAllUserConsignments(any[Token])
-    verify(mockGraphQlApiService, times(1)).addConsignment(mockToken, nonSharePointSourceSystem)
-    verify(mockGraphQlApiService, times(1)).startUpload(mockToken, consignmentId, None, None)
+    verify(mockGraphQlApiService, times(1)).addConsignment(mockToken, sharePointSourceSystem)
+    verify(mockGraphQlApiService, times(1)).startUpload(mockToken, consignmentId, None, Some(true))
   }
 
   "'initiateConsignmentLoad'" should "throw an error where the user has too many consignments without a series assigned" in {
@@ -64,17 +64,20 @@ class DataLoadInitiationSpec extends BaseSpec {
     val addConsignmentResponse = AddConsignment(Some(consignmentId), None, "Consignment-Ref")
     val mockGraphQlApiService = mock[GraphQlApiService]
 
-    when(mockGraphQlApiService.addConsignment(mockToken, nonSharePointSourceSystem)).thenReturn(IO(addConsignmentResponse))
+    when(mockGraphQlApiService.addConsignment(mockToken, sharePointSourceSystem)).thenReturn(IO(addConsignmentResponse))
     when(mockGraphQlApiService.startUpload(mockToken, consignmentId, None, None)).thenReturn(IO("response string"))
     when(mockGraphQlApiService.getAllUserConsignments(any[Token])).thenReturn(IO(List(node)))
     when(mockToken.bearerAccessToken).thenReturn(mockBearerAccessToken)
     when(mockToken.bearerAccessToken.getValue).thenReturn("some value")
     when(mockToken.userId).thenReturn(userId)
 
-    val service = new DataLoadInitiation(mockGraphQlApiService, new ErrorHandler())
-    val response = service.initiateConsignmentLoad(mockToken, nonSharePointSourceSystem).unsafeRunSync()
-    response.isLeft should equal(true)
-    response.left.value.message should equal(s"User $userId has too many consignments without series assigned")
+    val service = new DataLoadInitiation(mockGraphQlApiService)
+    val exception = intercept[SeriesAssignmentError] {
+      service.result(DataLoadInitiationInput(mockToken, sharePointSourceSystem)).unsafeRunSync()
+    }
+
+    exception.message should equal(s"User $userId has too many consignments without series assigned")
+
     verify(mockGraphQlApiService, times(1)).getAllUserConsignments(any[Token])
     verify(mockGraphQlApiService, times(0)).addConsignment(mockToken, sharePointSourceSystem)
     verify(mockGraphQlApiService, times(0)).startUpload(mockToken, consignmentId, None, Some(true))
@@ -98,8 +101,8 @@ class DataLoadInitiationSpec extends BaseSpec {
       AWSS3LoadDestination("aws-region", "s3BucketNameMetadataArn", "s3BucketNameMetadataName", s"$userId/$sharePointSourceSystem/$consignmentId/metadata")
     )
 
-    val service = new DataLoadInitiation(mockGraphQlApiService, new ErrorHandler())
-    val result = service.initiateConsignmentLoad(mockToken, sharePointSourceSystem).unsafeRunSync()
+    val service = new DataLoadInitiation(mockGraphQlApiService)
+    val result = service.result(DataLoadInitiationInput(mockToken, sharePointSourceSystem)).unsafeRunSync()
     result shouldBe Right(expectedResult)
     verify(mockGraphQlApiService, times(1)).getAllUserConsignments(any[Token])
     verify(mockGraphQlApiService, times(1)).addConsignment(mockToken, sharePointSourceSystem)
@@ -123,8 +126,8 @@ class DataLoadInitiationSpec extends BaseSpec {
       AWSS3LoadDestination("aws-region", "s3BucketNameMetadataArn", "s3BucketNameMetadataName", s"$userId/$sharePointSourceSystem/$consignmentId/metadata")
     )
 
-    val service = new DataLoadInitiation(mockGraphQlApiService, new ErrorHandler())
-    val result = service.initiateConsignmentLoad(mockToken, sharePointSourceSystem, Some(consignmentId)).unsafeRunSync()
+    val service = new DataLoadInitiation(mockGraphQlApiService)
+    val result = service.result(DataLoadInitiationInput(mockToken, sharePointSourceSystem, Some(consignmentId))).unsafeRunSync()
     result shouldBe Right(expectedResult)
     verify(mockGraphQlApiService, times(1)).getAllUserConsignments(any[Token])
     verify(mockGraphQlApiService, times(1)).existingConsignment(mockToken, consignmentId)
@@ -142,12 +145,15 @@ class DataLoadInitiationSpec extends BaseSpec {
     when(mockToken.bearerAccessToken.getValue).thenReturn("some value")
     when(mockToken.userId).thenReturn(userId)
 
-    val service = new DataLoadInitiation(mockGraphQlApiService, new ErrorHandler())
-    val result = service.initiateConsignmentLoad(mockToken, sharePointSourceSystem, Some(consignmentId)).unsafeRunSync()
-    result.isLeft shouldBe true
-    result.left.value.message shouldBe s"Existing consignment state incorrect for upload: $consignmentId"
+    val service = new DataLoadInitiation(mockGraphQlApiService)
+    val exception = intercept[TransferStateError] {
+      service.result(DataLoadInitiationInput(mockToken, sharePointSourceSystem, Some(consignmentId))).unsafeRunSync()
+    }
+
+    exception.message shouldBe s"Existing consignment state incorrect for upload: $consignmentId"
+
     verify(mockGraphQlApiService, times(1)).getAllUserConsignments(any[Token])
-    verify(mockGraphQlApiService, times(0)).addConsignment(mockToken, nonSharePointSourceSystem)
+    verify(mockGraphQlApiService, times(0)).addConsignment(mockToken, sharePointSourceSystem)
   }
 
   "'initiateConsignmentLoad'" should "throw an error if 'getConsignments' GraphQl service call fails" in {
@@ -155,9 +161,9 @@ class DataLoadInitiationSpec extends BaseSpec {
     when(mockGraphQlApiService.getAllUserConsignments(any[Token]))
       .thenThrow(new RuntimeException("Error adding consignment"))
 
-    val service = new DataLoadInitiation(mockGraphQlApiService, new ErrorHandler())
+    val service = new DataLoadInitiation(mockGraphQlApiService)
     val exception = intercept[RuntimeException] {
-      service.initiateConsignmentLoad(mockToken, sharePointSourceSystem).unsafeRunSync()
+      service.result(DataLoadInitiationInput(mockToken, sharePointSourceSystem)).unsafeRunSync()
     }
 
     exception.getMessage shouldBe "Error adding consignment"
@@ -171,8 +177,8 @@ class DataLoadInitiationSpec extends BaseSpec {
     when(mockGraphQlApiService.getAllUserConsignments(any[Token])).thenReturn(IO(stubbedNodes()))
     when(mockGraphQlApiService.addConsignment(mockToken, sharePointSourceSystem)).thenThrow(new RuntimeException("Error adding consignment"))
 
-    val service = new DataLoadInitiation(mockGraphQlApiService, new ErrorHandler())
-    val response = service.initiateConsignmentLoad(mockToken, sharePointSourceSystem).attempt.unsafeRunSync()
+    val service = new DataLoadInitiation(mockGraphQlApiService)
+    val response = service.result(DataLoadInitiationInput(mockToken, sharePointSourceSystem)).attempt.unsafeRunSync()
     response.isLeft should equal(true)
     response.left.value.getMessage shouldBe "Error adding consignment"
     verify(mockGraphQlApiService, times(1)).getAllUserConsignments(any[Token])
@@ -188,8 +194,8 @@ class DataLoadInitiationSpec extends BaseSpec {
     when(mockGraphQlApiService.addConsignment(mockToken, sharePointSourceSystem)).thenReturn(IO(addConsignmentResponse))
     when(mockGraphQlApiService.startUpload(mockToken, consignmentId, None, Some(true))).thenThrow(new RuntimeException("Error starting upload"))
 
-    val service = new DataLoadInitiation(mockGraphQlApiService, new ErrorHandler())
-    val response = service.initiateConsignmentLoad(mockToken, sharePointSourceSystem).attempt.unsafeRunSync()
+    val service = new DataLoadInitiation(mockGraphQlApiService)
+    val response = service.result(DataLoadInitiationInput(mockToken, sharePointSourceSystem)).attempt.unsafeRunSync()
 
     response.isLeft should equal(true)
     response.left.value.getMessage should equal("Error starting upload")

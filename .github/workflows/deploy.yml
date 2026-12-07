@@ -22,7 +22,7 @@ permissions:
   contents: write
 jobs:
   deploy:
-    uses: nationalarchives/tdr-github-actions/.github/workflows/ecs_deploy.yml@b469512bc31f0425270a12b87ebe68807c3a1daf # v0.0.46
+    uses: nationalarchives/tdr-github-actions/.github/workflows/ecs_deploy.yml@4b2753940019ebbed38030f1aca49f0eb123a45e # v0.0.55
     with:
       service: transferservice
       image-name: transfer-service

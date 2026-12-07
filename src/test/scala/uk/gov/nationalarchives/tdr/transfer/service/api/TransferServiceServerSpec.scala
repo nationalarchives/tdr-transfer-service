@@ -2,6 +2,8 @@ package uk.gov.nationalarchives.tdr.transfer.service.api
 
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
+import com.comcast.ip4s.Port
+import com.github.tomakehurst.wiremock.client.WireMock._
 import io.circe.Json
 import io.circe.generic.codec.DerivedAsObjectCodec.deriveCodec
 import io.circe.syntax._
@@ -14,20 +16,32 @@ import org.scalatest.prop.{TableDrivenPropertyChecks, TableFor2}
 import org.typelevel.ci.CIString
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.{SeriesType, UploadType}
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusValues.CompletedValue
-import uk.gov.nationalarchives.tdr.keycloak.Token
 import uk.gov.nationalarchives.tdr.schema.generated.ExcludedFilenames
-import uk.gov.nationalarchives.tdr.transfer.service.TestUtils.{invalidToken, userId, validUserToken}
+import uk.gov.nationalarchives.tdr.transfer.service.ApplicationConfig
+import uk.gov.nationalarchives.tdr.transfer.service.TestUtils.{invalidToken, transferServiceUserId, userId, validClientToken, validUserToken}
+import uk.gov.nationalarchives.tdr.transfer.service.TransportLayerSecurity
 import uk.gov.nationalarchives.tdr.transfer.service.api.auth.Authorisation
-import uk.gov.nationalarchives.tdr.transfer.service.api.controllers.{LoadController, TransferErrorsController}
-import uk.gov.nationalarchives.tdr.transfer.service.api.errors.{AuthenticationError, ErrorHandler, SeriesAssignmentError}
+import uk.gov.nationalarchives.tdr.transfer.service.api.auth.Authorisation.AuthorisationInput
+import uk.gov.nationalarchives.tdr.transfer.service.api.controllers.{LoadController, TransferErrorsController, TransferManagementController}
+import uk.gov.nationalarchives.tdr.transfer.service.api.errors.{AuthenticationError, AuthorisationError, TransferStateError}
+import uk.gov.nationalarchives.tdr.transfer.service.api.model.Common.TransferFunction.Management
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.LoadModel._
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.SourceSystem.SourceSystemEnum
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.TransferErrorResultsModel.TransferErrorsResults
 import uk.gov.nationalarchives.tdr.transfer.service.services.ExternalServicesSpec
 import uk.gov.nationalarchives.tdr.transfer.service.services.dataload.{DataLoadConfiguration, DataLoadInitiation, DataLoadProcessor}
 import uk.gov.nationalarchives.tdr.transfer.service.services.errors.TransferErrors
+import uk.gov.nationalarchives.tdr.transfer.service.services.errors.TransferErrors.TransferErrorsInput
+import uk.gov.nationalarchives.tdr.transfer.service.services.management.TransferManagement
+import uk.gov.nationalarchives.tdr.transfer.service.services.management.TransferManagement.TransferManagementInput
 
+import java.io.IOException
+import java.net.URI
+import java.nio.file.{Files, Path}
+import java.security.KeyStore
 import java.util.UUID
+import javax.net.ssl.{HttpsURLConnection, SSLContext, TrustManagerFactory}
+import scala.concurrent.duration._
 
 class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with TableDrivenPropertyChecks {
   val transferId = "6e3b76c4-1745-4467-8ac5-b4dd736e1b3e"
@@ -35,6 +49,84 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
   private val invalidTokenExpectedResponse = Json.obj(
     "message" := "Invalid token issuer. Expected 'http://localhost:8000/auth/realms/tdr'"
   )
+
+  private def managementRequest(body: String, role: String = "data_load_access"): Request[IO] =
+    Request[IO](Method.POST, uri"/admin/transfer/management/ingest-complete")
+      .withEntity(body)
+      .putHeaders(
+        Header.Raw(CIString("Authorization"), validClientToken(role = role).toString),
+        Header.Raw(CIString("Content-Type"), "application/json")
+      )
+
+  "'transfer management' endpoint" should "authorise and process UUID transfer IDs" in {
+    val service = mock[TransferManagement]
+    val auth = mock[Authorisation]
+    when(auth.endpointAuthorisation(any[AuthorisationInput])).thenReturn(IO.unit)
+    when(service.result(any[TransferManagementInput])).thenReturn(IO.pure(Right(())))
+    val routes = new TransferManagementController(service, auth).routes.orNotFound
+    val response = routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync()
+    response.status shouldBe Status.Ok
+    checkValidResponseHeaders(response.headers, expectedHeaderCount = 5)
+    val authInput = org.mockito.ArgumentCaptor.forClass(classOf[AuthorisationInput])
+    verify(auth).endpointAuthorisation(authInput.capture())
+    authInput.getValue.transferIds shouldBe Set(UUID.fromString(transferId))
+    authInput.getValue.transferFunction shouldBe Management
+    val serviceInput = org.mockito.ArgumentCaptor.forClass(classOf[TransferManagementInput])
+    verify(service).result(serviceInput.capture())
+    serviceInput.getValue.transferIds shouldBe List(UUID.fromString(transferId))
+  }
+
+  it should "reject reference strings" in {
+    val service = mock[TransferManagement]
+    val auth = mock[Authorisation]
+    val routes = new TransferManagementController(service, auth).routes.orNotFound
+    routes(managementRequest("""["TDR-2025-ABCD"]""")).unsafeRunSync().status shouldBe Status.BadRequest
+    verify(service, never).result(any[TransferManagementInput])
+  }
+
+  it should "prevent processing when authorisation fails" in {
+    val service = mock[TransferManagement]
+    val auth = mock[Authorisation]
+    when(auth.endpointAuthorisation(any[AuthorisationInput])).thenReturn(IO.raiseError(AuthorisationError("Access denied")))
+    val routes = new TransferManagementController(service, auth).routes.orNotFound
+    routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync().status shouldBe Status.Forbidden
+    verify(service, never).result(any[TransferManagementInput])
+  }
+
+  it should "return forbidden when the consignment has not been successfully exported" in {
+    val service = mock[TransferManagement]
+    val auth = mock[Authorisation]
+    val message = s"Consignment $transferId has not been successfully exported"
+    when(auth.endpointAuthorisation(any[AuthorisationInput])).thenReturn(IO.unit)
+    when(service.result(any[TransferManagementInput])).thenReturn(IO.raiseError(TransferStateError(message)))
+    val routes = new TransferManagementController(service, auth).routes.orNotFound
+    val response = routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync()
+    response.status shouldBe Status.Forbidden
+    response.as[Json].unsafeRunSync() shouldBe Json.obj("message" := message)
+  }
+
+  it should "process a client request when the consignment API grants access" in {
+    graphqlOkJson(UUID.fromString(transferId))
+    val service = mock[TransferManagement]
+    when(service.result(any[TransferManagementInput])).thenReturn(IO.pure(Right(())))
+    val routes = new TransferManagementController(service, Authorisation()).routes.orNotFound
+
+    routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync().status shouldBe Status.Ok
+    val serviceInput = org.mockito.ArgumentCaptor.forClass(classOf[TransferManagementInput])
+    verify(service).result(serviceInput.capture())
+    serviceInput.getValue.transferIds shouldBe List(UUID.fromString(transferId))
+  }
+
+  it should "prevent processing when the consignment API denies access" in {
+    wiremockGraphqlServer.stubFor(post(urlEqualTo(graphQlPath)).willReturn(aResponse().withStatus(403)))
+    val service = mock[TransferManagement]
+    val routes = new TransferManagementController(service, Authorisation()).routes.orNotFound
+
+    val response = routes(managementRequest(s"""["$transferId"]""", role = "unrelated_role")).unsafeRunSync()
+    response.status shouldBe Status.Forbidden
+    response.as[Json].unsafeRunSync() shouldBe Json.obj("message" := s"User $transferServiceUserId does not have access to consignment: $transferId")
+    verify(service, never).result(any[TransferManagementInput])
+  }
 
   "'healthcheck' endpoint" should "return 200 if server running" in {
     val getHealthCheck = Request[IO](Method.GET, uri"/healthcheck")
@@ -44,10 +136,141 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     response.as[String].unsafeRunSync() shouldEqual "Healthy"
   }
 
+  "server" should "serve HTTPS with the configured certificate" in {
+    tlsFiles
+      .flatMap(tls =>
+        TransferServiceServer
+          .serverResource(TransferServiceServer.healthCheckRoute.orNotFound, Port.fromInt(0).get, new TransportLayerSecurity(tls))
+          .map(tls -> _)
+      )
+      .use { case (tls, server) =>
+        IO.blocking {
+          val trustStore = KeyStore.getInstance("PKCS12")
+          trustStore.load(null, null)
+          val keyStore = KeyStore.getInstance("PKCS12")
+          val input = Files.newInputStream(Path.of(tls.keyStorePath))
+          try keyStore.load(input, Array.emptyCharArray)
+          finally input.close()
+          trustStore.setCertificateEntry("server", keyStore.getCertificate("transfer-service"))
+          val trustManagerFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm)
+          trustManagerFactory.init(trustStore)
+          val context = SSLContext.getInstance("TLS")
+          context.init(null, trustManagerFactory.getTrustManagers, null)
+          val https = URI.create(s"https://localhost:${server.address.getPort}/healthcheck").toURL.openConnection().asInstanceOf[HttpsURLConnection]
+          https.setSSLSocketFactory(context.getSocketFactory)
+          https.setConnectTimeout(3000)
+          https.setReadTimeout(3000)
+          try {
+            https.getResponseCode shouldBe 200
+            val body = https.getInputStream
+            try new String(body.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8) shouldBe "Healthy"
+            finally body.close()
+          } finally https.disconnect()
+        }
+      }
+      .timeout(15.seconds)
+      .unsafeRunSync()
+  }
+
+  it should "reject plaintext HTTP" in {
+    tlsFiles
+      .flatMap(tls =>
+        TransferServiceServer
+          .serverResource(TransferServiceServer.healthCheckRoute.orNotFound, Port.fromInt(0).get, new TransportLayerSecurity(tls))
+      )
+      .use { server =>
+        IO.blocking {
+          val http = URI.create(s"http://localhost:${server.address.getPort}/healthcheck").toURL.openConnection()
+          http.setConnectTimeout(3000)
+          http.setReadTimeout(3000)
+          intercept[IOException](http.getInputStream)
+        }
+      }
+      .timeout(15.seconds)
+      .unsafeRunSync()
+  }
+
+  it should "fail startup when the key store is missing" in {
+    tlsFiles
+      .use { tls =>
+        TransferServiceServer
+          .serverResource(
+            TransferServiceServer.healthCheckRoute.orNotFound,
+            Port.fromInt(0).get,
+            new TransportLayerSecurity(tls.copy(keyStorePath = tls.keyStorePath + ".missing"))
+          )
+          .use(_ => IO.unit)
+          .attempt
+          .map(result => result.left.toOption.get shouldBe a[java.nio.file.NoSuchFileException])
+      }
+      .unsafeRunSync()
+  }
+
+  it should "fail startup when the key store is invalid" in {
+    tlsFiles
+      .use { tls =>
+        IO.blocking(Files.writeString(Path.of(tls.keyStorePath), "invalid key store")) *>
+          TransferServiceServer
+            .serverResource(TransferServiceServer.healthCheckRoute.orNotFound, Port.fromInt(0).get, new TransportLayerSecurity(tls))
+            .use(_ => IO.unit)
+            .attempt
+            .map(result => result.left.toOption.get shouldBe an[IOException])
+      }
+      .unsafeRunSync()
+  }
+
+  it should "fail startup when the key store contains no private key" in {
+    tlsFiles
+      .use { tls =>
+        IO.blocking {
+          val keyStore = KeyStore.getInstance("PKCS12")
+          keyStore.load(null, Array.emptyCharArray)
+          val output = Files.newOutputStream(Path.of(tls.keyStorePath))
+          try keyStore.store(output, Array.emptyCharArray)
+          finally output.close()
+        } *> TransferServiceServer
+          .serverResource(TransferServiceServer.healthCheckRoute.orNotFound, Port.fromInt(0).get, new TransportLayerSecurity(tls))
+          .use(_ => IO.unit)
+          .attempt
+          .map(result => result.left.toOption.get shouldBe an[IllegalArgumentException])
+      }
+      .unsafeRunSync()
+  }
+
   "'docs' endpoint" should "return 404 if the feature is blocked" in {
     val getDocs = Request[IO](Method.GET, uri"/docs/")
     val response = TransferServiceServer.allRoutes.orNotFound(getDocs).unsafeRunSync()
     response.status shouldBe Status.NotFound
+  }
+
+  "feature access blocks" should "control access to routes" in {
+    for {
+      blockIngestComplete <- List(false, true)
+      blockApiDocumentation <- List(false, true)
+      blockServiceEndpoints <- List(false, true)
+    } {
+      val blocks = ApplicationConfig.appConfig.featureAccessBlocks.copy(
+        blockIngestComplete = blockIngestComplete,
+        blockApiDocumentation = blockApiDocumentation,
+        blockServiceEndpoints = blockServiceEndpoints
+      )
+      val app = TransferServiceServer.routesFor(blocks).orNotFound
+      val management = app(Request[IO](Method.POST, uri"/admin/transfer/management/ingest-complete")).unsafeRunSync()
+      val otherEndpoint = app(Request[IO](Method.GET, uri"/load/sharepoint/configuration")).unsafeRunSync()
+      val health = app(Request[IO](Method.GET, uri"/healthcheck")).unsafeRunSync()
+      val docs = app(Request[IO](Method.GET, uri"/docs/docs.yaml")).unsafeRunSync()
+
+      management.status shouldBe (if (blockServiceEndpoints || blockIngestComplete) Status.NotFound else Status.Unauthorized)
+      otherEndpoint.status shouldBe (if (blockServiceEndpoints) Status.NotFound else Status.Unauthorized)
+      health.status shouldBe Status.Ok
+      if (blockServiceEndpoints || blockApiDocumentation) docs.status shouldBe Status.NotFound
+      else {
+        docs.status shouldBe Status.Ok
+        val yaml = docs.as[String].unsafeRunSync()
+        yaml should include("/admin/transfer/management/ingest-complete")
+        yaml should include("/load/")
+      }
+    }
   }
 
   def generateUri(uriString: String): Uri = {
@@ -56,13 +279,11 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
 
   val sources: TableFor2[String, Int] = Table(
     ("Source", "Number of metadata property details"),
-    (SourceSystemEnum.NetworkDrive.toString.toLowerCase, 0),
-    (SourceSystemEnum.HardDrive.toString.toLowerCase, 0),
     (SourceSystemEnum.SharePoint.toString.toLowerCase, 11)
   )
 
-  private def checkValidResponseHeaders(headers: Headers) = {
-    headers.headers.size shouldBe 7
+  private def checkValidResponseHeaders(headers: Headers, expectedHeaderCount: Int = 7) = {
+    headers.headers.size shouldBe expectedHeaderCount
     headers.get(CIString("X-Content-Type-Options")).get.head.value shouldBe "nosniff"
     headers.get(CIString("Strict-Transport-Security")).get.head.value shouldBe "max-age=31536000; includeSubDomains"
     headers.get(CIString("X-Frame-Options")).get.head.value shouldBe "DENY"
@@ -177,7 +398,7 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
       loadDetails.recordsLoadDestination shouldEqual expectedRecordsDestination
     }
 
-    s"'load/$source/initiate' endpoint with optional transfer id argument" should "return 500 response when transfer not in correct upload state" in {
+    s"'load/$source/initiate' endpoint with optional transfer id argument" should "return 403 response when transfer not in correct upload state" in {
       val uriOptionalTransferId = generateUri(s"/load/$source/initiate/?transferId=$transferId")
       graphqlOkJson(UUID.fromString(transferId), overrideStatusType = SeriesType, uploadStatusValue = CompletedValue.value, addUploadStatus = true)
       val validToken = validUserToken()
@@ -193,9 +414,8 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
         )
         .unsafeRunSync()
 
-      response.status shouldBe Status.InternalServerError
+      response.status shouldBe Status.Forbidden
       val error = response.as[String].unsafeRunSync()
-      error.contains("TransferStateError") shouldBe true
       error.contains(s"Existing consignment state incorrect for upload: $transferId")
     }
 
@@ -227,10 +447,10 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
       val authHeader = Header.Raw.apply(bearer, s"$validToken")
       val fakeHeaders = Headers.apply(authHeader)
 
-      when(mockAuthorisation.validateUserConsignmentAccess(any[Token], any[UUID]))
+      when(mockAuthorisation.endpointAuthorisation(any[AuthorisationInput]))
         .thenReturn(IO.raiseError(AuthenticationError("Authentication error message")))
 
-      val response = new LoadController(DataLoadConfiguration(), DataLoadInitiation(), DataLoadProcessor(), mockAuthorisation, new ErrorHandler()).initiateLoadRoute.orNotFound
+      val response = new LoadController(DataLoadConfiguration(), DataLoadInitiation(), DataLoadProcessor(), mockAuthorisation).initiateLoadRoute.orNotFound
         .run(
           Request(method = Method.POST, uri = uriOptionalTransferId, headers = fakeHeaders)
         )
@@ -261,7 +481,7 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
       response.as[Json].unsafeRunSync() shouldEqual invalidTokenExpectedResponse
     }
 
-    s"'load/$source/initiate' endpoint" should "return 500 response when a user has too many transfers without a series assigned" in {
+    s"'load/$source/initiate' endpoint" should "return 403 response when a user has too many transfers without a series assigned" in {
       graphqlOkJson(UUID.fromString(transferId), overrideStatusType = UploadType)
       val validToken = validUserToken()
       val bearer = CIString("Authorization")
@@ -276,9 +496,8 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
         )
         .unsafeRunSync()
 
-      response.status shouldBe Status.InternalServerError
+      response.status shouldBe Status.Forbidden
       val error = response.as[String].unsafeRunSync()
-      error.contains("SeriesAssignmentError") shouldBe true
       error.contains(s"User $userId has too many consignments without series assigned")
     }
   }
@@ -342,18 +561,20 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     )
 
     val mockedTransferErrors = mock[TransferErrors]
-    when(mockedTransferErrors.getTransferErrors(any[Token](), any[UUID], any[String]()))
+    when(mockedTransferErrors.result(any[TransferErrorsInput]()))
       .thenReturn(
         IO.pure(
-          TransferErrorsResults(
-            uploadCompleted = true,
-            errors = List(jsonResponse),
-            transferId = UUID.fromString(transferId)
+          Right(
+            TransferErrorsResults(
+              uploadCompleted = true,
+              errors = List(jsonResponse),
+              transferId = UUID.fromString(transferId)
+            )
           )
         )
       )
 
-    val controller = new TransferErrorsController(mockedTransferErrors, Authorisation(), new ErrorHandler())
+    val controller = new TransferErrorsController(mockedTransferErrors, Authorisation())
 
     val response = controller.getErrorsRoute.orNotFound
       .run(
