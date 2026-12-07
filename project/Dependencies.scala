@@ -1,23 +1,23 @@
 import sbt.*
 
 object Dependencies {
-  private val http4sVersion = "0.23.38"
-  private val mockitoVersion = "2.2.3"
-  private val nettyVersion = "4.2.19.Final"
-  private val pureConfigVersion = "0.17.11"
-  private val tapirVersion = "1.14.1"
-  private val awsUtilsVersion = "0.1.343"
-  private val tdrUtilsVersion = "0.0.55"
+  private val http4sVersion = "0.23.39"
+  private val mockitoVersion = "2.2.4"
+  private val nettyVersion = "4.2.21.Final"
+  private val pureConfigVersion = "0.17.12"
+  private val tapirVersion = "1.14.2"
+  private val awsUtilsVersion = "0.1.345"
+  private val tdrUtilsVersion = "0.0.60"
 
-  lazy val authUtils = "uk.gov.nationalarchives" %% "tdr-auth-utils" % "0.0.309"
+  lazy val authUtils = "uk.gov.nationalarchives" %% "tdr-auth-utils" % "0.0.310"
 
   lazy val bcprov = "org.bouncycastle" % "bcprov-jdk18on" % "1.87"
   lazy val bcpkix = "org.bouncycastle" % "bcpkix-jdk18on" % "1.87"
 
   lazy val catsEffect = "org.typelevel" %% "cats-effect" % "3.7.1"
 
-  lazy val generatedGraphql = "uk.gov.nationalarchives" %% "tdr-generated-graphql" % "0.0.497"
-  lazy val graphqlClient = "uk.gov.nationalarchives" %% "tdr-graphql-client" % "0.0.308"
+  lazy val generatedGraphql = "uk.gov.nationalarchives" %% "tdr-generated-graphql" % "0.0.500"
+  lazy val graphqlClient = "uk.gov.nationalarchives" %% "tdr-graphql-client" % "0.0.309"
 
   lazy val http4sCirce = "org.http4s" %% "http4s-circe" % http4sVersion
   lazy val http4sEmberServer = "org.http4s" %% "http4s-ember-server" % http4sVersion
@@ -27,9 +27,9 @@ object Dependencies {
   lazy val keycloakMock = "com.tngtech.keycloakmock" % "mock" % "0.22.0"
 
   lazy val logBackEncoder = "net.logstash.logback" % "logstash-logback-encoder" % "9.0"
-  lazy val logbackClassic = "ch.qos.logback" % "logback-classic" % "1.6.7"
+  lazy val logbackClassic = "ch.qos.logback" % "logback-classic" % "1.6.8"
 
-  lazy val metadataSchema = "uk.gov.nationalarchives" %% "da-metadata-schema" % "0.0.154"
+  lazy val metadataSchema = "uk.gov.nationalarchives" %% "da-metadata-schema" % "0.0.156"
   lazy val mockito = "org.mockito" %% "mockito-scala" % mockitoVersion
   lazy val mockitoScalaTest = "org.mockito" %% "mockito-scala-scalatest" % mockitoVersion
 
@@ -46,7 +46,7 @@ object Dependencies {
     "netty-transport-native-unix-common"
   ).map("io.netty" % _ % nettyVersion)
 
-  lazy val pekkoTestKitHttp = "org.apache.pekko" %% "pekko-http-testkit" % "2.0.0"
+  lazy val pekkoTestKitHttp = "org.apache.pekko" %% "pekko-http-testkit" % "2.0.1"
   lazy val pureConfig = "com.github.pureconfig" %% "pureconfig" % pureConfigVersion
   lazy val pureConfigCatsEffect = "com.github.pureconfig" %% "pureconfig-cats-effect" % pureConfigVersion
 
