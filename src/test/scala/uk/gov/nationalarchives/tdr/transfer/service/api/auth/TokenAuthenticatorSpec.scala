@@ -6,27 +6,27 @@ import uk.gov.nationalarchives.tdr.transfer.service.TestUtils.{invalidToken, tra
 import uk.gov.nationalarchives.tdr.transfer.service.api.errors.{AuthenticationError, AuthorisationError}
 
 class TokenAuthenticatorSpec extends BaseSpec {
-  "'authenticateTransferAdvisor'" should "accept a transfer adviser without requiring standard-user status or a body" in {
+  "'authenticateAdmin'" should "accept a transfer adviser without requiring standard-user status or a body" in {
     val token = validUserToken(body = None, standardUser = "false", transferAdvisorUser = "true")
-    val response = TokenAuthenticator().authenticateTransferAdvisor(token.token).unsafeRunSync()
+    val response = TokenAuthenticator().authenticateAdmin(token.token).unsafeRunSync()
 
     response.toOption.get.token.userId shouldBe userId
   }
 
   it should "reject a standard user who is not a transfer adviser" in {
-    val response = TokenAuthenticator().authenticateTransferAdvisor(validUserToken().token).unsafeRunSync()
+    val response = TokenAuthenticator().authenticateAdmin(validUserToken().token).unsafeRunSync()
 
-    response.left.toOption.get shouldBe AuthorisationError(s"User $userId is not a transfer adviser")
+    response.left.toOption.get shouldBe AuthorisationError(s"User $userId is not a TDR Admin")
   }
 
   it should "reject a client token" in {
-    val response = TokenAuthenticator().authenticateTransferAdvisor(validClientToken().token).unsafeRunSync()
+    val response = TokenAuthenticator().authenticateAdmin(validClientToken().token).unsafeRunSync()
 
-    response.left.toOption.get shouldBe AuthorisationError(s"User $transferServiceUserId is not a transfer adviser")
+    response.left.toOption.get shouldBe AuthorisationError(s"User $transferServiceUserId is not a TDR Admin")
   }
 
   it should "reject an invalid token as an authentication error" in {
-    val response = TokenAuthenticator().authenticateTransferAdvisor(invalidToken.token).unsafeRunSync()
+    val response = TokenAuthenticator().authenticateAdmin(invalidToken.token).unsafeRunSync()
 
     response.left.toOption.get shouldBe AuthenticationError("Invalid token issuer. Expected 'http://localhost:8000/auth/realms/tdr'")
   }

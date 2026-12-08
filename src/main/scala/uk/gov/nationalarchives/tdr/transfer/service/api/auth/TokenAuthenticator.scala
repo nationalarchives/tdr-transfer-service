@@ -37,12 +37,12 @@ class TokenAuthenticator(errorHandler: ErrorHandler)(implicit logger: SelfAwareS
         errorHandler.handleErrorAsLeft(AuthenticationError(e.getMessage))
     }
 
-  def authenticateTransferAdvisor(bearer: String): IO[Either[BackendError, AuthenticatedContext]] =
+  def authenticateAdmin(bearer: String): IO[Either[BackendError, AuthenticatedContext]] =
     parseToken(bearer).flatMap {
       case Right(t) if t.isTransferAdviser =>
         IO.pure(Right(AuthenticatedContext(t)))
       case Right(t) =>
-        errorHandler.handleErrorAsLeft(AuthorisationError(s"User ${t.userId} is not a transfer adviser"))
+        errorHandler.handleErrorAsLeft(AuthorisationError(s"User ${t.userId} is not a TDR Admin"))
       case Left(e) =>
         errorHandler.handleErrorAsLeft(AuthenticationError(e.getMessage))
     }

@@ -21,7 +21,7 @@ class TransferManagementController(management: TransferManagement, authorisation
   override val authorisation: Authorisation = authorisationModule
 
   private val ingestCompleteEndpoint: PartialServerEndpoint[String, AuthenticatedContext, IngestCompleteEndpointInput, BackendError, Unit, Any, IO] =
-    securedWithTransferAdvisorBearer.post
+    secureWithAdminBearer.post
       .summary("Send ingest-complete events and tag BagIt packages for consignments")
       .in("admin" / "transfer" / s"${TransferFunction.Management}" / s"${TransferManagementFunction.IngestComplete}")
       .in(jsonBody[IngestCompleteEndpointInput])
