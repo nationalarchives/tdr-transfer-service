@@ -28,7 +28,7 @@ object TestUtils {
       .withClaim("transfer_adviser", transferAdvisorUser)
 
     if (body.nonEmpty) {
-      tokenBuilder.withClaim("bodies", java.util.Arrays.asList(body))
+      tokenBuilder.withClaim("bodies", java.util.Arrays.asList(body.get))
     } else {
       tokenBuilder.withClaim("bodies", java.util.Arrays.asList())
     }
