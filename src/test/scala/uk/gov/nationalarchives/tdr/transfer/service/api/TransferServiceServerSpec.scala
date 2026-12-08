@@ -50,11 +50,11 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     "message" := "Invalid token issuer. Expected 'http://localhost:8000/auth/realms/tdr'"
   )
 
-  private def managementRequest(body: String, role: String = "data_load_access"): Request[IO] =
+  private def managementRequest(body: String, bearer: String = validUserToken(transferAdvisorUser = "true").toString): Request[IO] =
     Request[IO](Method.POST, uri"/admin/transfer/management/ingest-complete")
       .withEntity(body)
       .putHeaders(
-        Header.Raw(CIString("Authorization"), validClientToken(role = role).toString),
+        Header.Raw(CIString("Authorization"), bearer),
         Header.Raw(CIString("Content-Type"), "application/json")
       )
 
@@ -105,7 +105,7 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     response.as[Json].unsafeRunSync() shouldBe Json.obj("message" := message)
   }
 
-  it should "process a client request when the consignment API grants access" in {
+  it should "process an adviser request when the consignment API grants access" in {
     graphqlOkJson(UUID.fromString(transferId))
     val service = mock[TransferManagement]
     when(service.result(any[TransferManagementInput])).thenReturn(IO.pure(Right(())))
@@ -122,9 +122,33 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
     val service = mock[TransferManagement]
     val routes = new TransferManagementController(service, Authorisation()).routes.orNotFound
 
-    val response = routes(managementRequest(s"""["$transferId"]""", role = "unrelated_role")).unsafeRunSync()
+    val response = routes(managementRequest(s"""["$transferId"]""")).unsafeRunSync()
     response.status shouldBe Status.Forbidden
-    response.as[Json].unsafeRunSync() shouldBe Json.obj("message" := s"User $transferServiceUserId does not have access to consignment: $transferId")
+    response.as[Json].unsafeRunSync() shouldBe Json.obj("message" := s"User $userId does not have access to consignment: $transferId")
+    verify(service, never).result(any[TransferManagementInput])
+  }
+
+  it should "reject non-advisers before authorisation or processing" in {
+    val service = mock[TransferManagement]
+    val auth = mock[Authorisation]
+    val routes = new TransferManagementController(service, auth).routes.orNotFound
+
+    for (bearer <- List(validUserToken().toString, validClientToken().toString)) {
+      routes(managementRequest(s"""["$transferId"]""", bearer)).unsafeRunSync().status shouldBe Status.Forbidden
+    }
+    verify(auth, never).endpointAuthorisation(any[AuthorisationInput])
+    verify(service, never).result(any[TransferManagementInput])
+  }
+
+  it should "reject invalid tokens before authorisation or processing" in {
+    val service = mock[TransferManagement]
+    val auth = mock[Authorisation]
+    val routes = new TransferManagementController(service, auth).routes.orNotFound
+
+    val response = routes(managementRequest(s"""["$transferId"]""", invalidToken.toString)).unsafeRunSync()
+    response.status shouldBe Status.Unauthorized
+    response.as[Json].unsafeRunSync() shouldBe invalidTokenExpectedResponse
+    verify(auth, never).endpointAuthorisation(any[AuthorisationInput])
     verify(service, never).result(any[TransferManagementInput])
   }
 
