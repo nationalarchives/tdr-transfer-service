@@ -3,7 +3,7 @@ import sbt.*
 object Dependencies {
   private val http4sVersion = "0.23.39"
   private val mockitoVersion = "2.2.4"
-  private val nettyVersion = "4.2.21.Final"
+  private val nettyVersion = "4.2.22.Final"
   private val pureConfigVersion = "0.17.12"
   private val tapirVersion = "1.14.2"
   private val awsUtilsVersion = "0.1.345"
