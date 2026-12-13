@@ -5,9 +5,9 @@ object Dependencies {
   private val mockitoVersion = "2.2.4"
   private val nettyVersion = "4.2.22.Final"
   private val pureConfigVersion = "0.17.12"
-  private val tapirVersion = "1.14.2"
+  private val tapirVersion = "1.14.3"
   private val awsUtilsVersion = "0.1.345"
-  private val tdrUtilsVersion = "0.0.61"
+  private val tdrUtilsVersion = "0.0.63"
 
   lazy val authUtils = "uk.gov.nationalarchives" %% "tdr-auth-utils" % "0.0.311"
 
@@ -29,7 +29,7 @@ object Dependencies {
   lazy val logBackEncoder = "net.logstash.logback" % "logstash-logback-encoder" % "9.0"
   lazy val logbackClassic = "ch.qos.logback" % "logback-classic" % "1.6.8"
 
-  lazy val metadataSchema = "uk.gov.nationalarchives" %% "da-metadata-schema" % "0.0.157"
+  lazy val metadataSchema = "uk.gov.nationalarchives" %% "da-metadata-schema" % "0.0.158"
   lazy val mockito = "org.mockito" %% "mockito-scala" % mockitoVersion
   lazy val mockitoScalaTest = "org.mockito" %% "mockito-scala-scalatest" % mockitoVersion
 
