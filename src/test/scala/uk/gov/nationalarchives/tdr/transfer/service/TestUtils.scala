@@ -17,13 +17,15 @@ object TestUtils {
       userId: UUID = userId,
       body: Option[String] = Some("Code"),
       standardUser: String = "true",
-      connectorForSharePointUser: String = "true"
+      connectorForSharePointUser: String = "true",
+      transferAdvisorUser: String = "false"
   ): OAuth2BearerToken = {
     val tokenBuilder = aTokenConfig()
       .withResourceRole("tdr", "tdr_user")
       .withClaim("user_id", userId)
       .withClaim("standard_user", standardUser)
       .withClaim("connector_for_sharepoint_user", connectorForSharePointUser)
+      .withClaim("transfer_adviser", transferAdvisorUser)
 
     if (body.nonEmpty) {
       tokenBuilder.withClaim("bodies", java.util.Arrays.asList(body))

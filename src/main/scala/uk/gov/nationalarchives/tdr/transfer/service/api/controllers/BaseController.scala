@@ -58,8 +58,8 @@ trait BaseController {
       tokenAuthenticator.authenticateStandardUserToken
     )
 
-  val securedWithBearer: PartialServerEndpoint[String, AuthenticatedContext, Unit, BackendError, Unit, Any, IO] =
-    securedWithBearerEndpoint.serverSecurityLogic(tokenAuthenticator.authenticateToken)
+  val secureWithAdminBearer: PartialServerEndpoint[String, AuthenticatedContext, Unit, BackendError, Unit, Any, IO] =
+    securedWithBearerEndpoint.serverSecurityLogic(tokenAuthenticator.authenticateAdmin)
 
   private val customServerOptions: Http4sServerOptions[IO] = Http4sServerOptions
     .customiseInterceptors[IO]
