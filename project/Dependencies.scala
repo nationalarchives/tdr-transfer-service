@@ -9,14 +9,14 @@ object Dependencies {
   private val awsUtilsVersion = "0.1.345"
   private val tdrUtilsVersion = "0.0.63"
 
-  lazy val authUtils = "uk.gov.nationalarchives" %% "tdr-auth-utils" % "0.0.311"
+  lazy val authUtils = "uk.gov.nationalarchives" %% "tdr-auth-utils" % "0.0.312"
 
   lazy val bcprov = "org.bouncycastle" % "bcprov-jdk18on" % "1.87"
   lazy val bcpkix = "org.bouncycastle" % "bcpkix-jdk18on" % "1.87"
 
   lazy val catsEffect = "org.typelevel" %% "cats-effect" % "3.7.1"
 
-  lazy val generatedGraphql = "uk.gov.nationalarchives" %% "tdr-generated-graphql" % "0.0.501"
+  lazy val generatedGraphql = "uk.gov.nationalarchives" %% "tdr-generated-graphql" % "0.0.502"
   lazy val graphqlClient = "uk.gov.nationalarchives" %% "tdr-graphql-client" % "0.0.309"
 
   lazy val http4sCirce = "org.http4s" %% "http4s-circe" % http4sVersion
