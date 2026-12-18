@@ -2,6 +2,7 @@ package uk.gov.nationalarchives.tdr.transfer.service.services
 
 import com.github.tomakehurst.wiremock.WireMockServer
 import com.github.tomakehurst.wiremock.client.WireMock._
+import com.github.tomakehurst.wiremock.stubbing.Scenario
 import org.scalatest.concurrent.ScalaFutures
 import org.scalatest.time.{Millis, Seconds, Span}
 import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
@@ -31,6 +32,9 @@ class ExternalServicesSpec extends BaseSpec with BeforeAndAfterEach with BeforeA
 
   val graphQlPath = "/graphql"
 
+  val scenarioName = "Upload status changes"
+  val uploadChecked = "Upload checked"
+
   def graphqlOkJson(
       transferId: UUID,
       overrideStatusType: StatusType = SeriesType,
@@ -54,7 +58,22 @@ class ExternalServicesSpec extends BaseSpec with BeforeAndAfterEach with BeforeA
     wiremockGraphqlServer.stubFor(
       post(urlEqualTo(graphQlPath))
         .withRequestBody(containing("getConsignmentStatus"))
-        .willReturn(okJson(consignmentStatusesResponse(uploadStatusValue, clientChecksStatusValue)))
+        .inScenario(scenarioName)
+        .whenScenarioStateIs(Scenario.STARTED)
+        .willReturn(
+          okJson(consignmentStatusesResponse(uploadStatusValue, clientChecksStatusValue))
+        )
+        .willSetStateTo(uploadChecked)
+    )
+
+    wiremockGraphqlServer.stubFor(
+      post(urlEqualTo(graphQlPath))
+        .withRequestBody(containing("getConsignmentStatus"))
+        .inScenario(scenarioName)
+        .whenScenarioStateIs(uploadChecked)
+        .willReturn(
+          okJson(consignmentStatusesResponse("Completed", clientChecksStatusValue))
+        )
     )
 
     wiremockGraphqlServer.stubFor(

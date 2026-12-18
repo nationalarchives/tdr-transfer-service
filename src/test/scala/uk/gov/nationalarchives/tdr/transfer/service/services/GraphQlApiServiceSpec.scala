@@ -22,8 +22,8 @@ import graphql.codegen.{GetConsignmentStatus, GetConsignmentSummary}
 import org.mockito.ArgumentMatchers.any
 import sangria.ast.Document
 import sttp.client3.{Identity, SttpBackend}
-import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.UploadType
-import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusValues.CompletedValue
+import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.{AssetProcessingType, ClientChecksType, UploadType}
+import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusValues.{CompletedValue, InProgressValue}
 import uk.gov.nationalarchives.tdr.keycloak.{KeycloakUtils, TdrKeycloakDeployment, Token}
 import uk.gov.nationalarchives.tdr.transfer.service.BaseSpec
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.SourceSystem.SourceSystemEnum
@@ -32,7 +32,10 @@ import graphql.codegen.GetConsignments.getConsignments.Consignments.Edges.Node
 import graphql.codegen.GetConsignments.getConsignments.Consignments.{Edges, PageInfo}
 import graphql.codegen.GetConsignments.{getConsignments => gcs}
 import org.mockito.scalatest.ResetMocksAfterEachTest
+import uk.gov.nationalarchives.tdr.common.utils.statecontrol.{StateChangeException, ValidStateChange}
+import uk.gov.nationalarchives.tdr.transfer.service.api.errors.TransferStateError
 
+import java.time.ZonedDateTime
 import java.util.UUID
 import scala.concurrent.Future
 import scala.reflect.ClassTag
@@ -159,6 +162,52 @@ class GraphQlApiServiceSpec extends BaseSpec with ResetMocksAfterEachTest {
         .unsafeRunSync()
     }
     exception.getMessage should equal(s"Failed to retrieve summary information for consignment: 6e3b76c4-1745-4467-8ac5-b4dd736e1b3e")
+  }
+
+  "'checkState'" should "should return state valid when consignment state correct" in {
+    val transferId = UUID.fromString(consignmentId)
+    mockKeycloak()
+
+    val updateStatusResponseData = Some(ucs.Data(Some(1)))
+    mockUpdateConsignmentStatusClient(updateStatusResponseData)
+
+    val validState = List(
+      ConsignmentStatuses(UUID.randomUUID(), transferId, UploadType.id, InProgressValue.value, ZonedDateTime.now(), None),
+      ConsignmentStatuses(UUID.randomUUID(), transferId, ClientChecksType.id, InProgressValue.value, ZonedDateTime.now(), None)
+    )
+
+    val getStatusesResponseData = Some(getStatus.Data(Some(consignmentStatus(Some(UUID.randomUUID()), Some("series-name"), validState))))
+    mockConsignmentStateClient(getStatusesResponseData)
+
+    val response =
+      createService()
+        .checkState(mockKeycloakToken, UUID.fromString(consignmentId), AssetProcessingType, InProgressValue)
+        .unsafeRunSync()
+
+    response shouldBe Right(ValidStateChange())
+  }
+
+  "'checkState'" should "should return error when consignment state incorrect" in {
+    val transferId = UUID.fromString(consignmentId)
+    mockKeycloak()
+
+    val updateStatusResponseData = Some(ucs.Data(Some(1)))
+    mockUpdateConsignmentStatusClient(updateStatusResponseData)
+
+    val validState = List(
+      ConsignmentStatuses(UUID.randomUUID(), transferId, UploadType.id, CompletedValue.value, ZonedDateTime.now(), None),
+      ConsignmentStatuses(UUID.randomUUID(), transferId, ClientChecksType.id, InProgressValue.value, ZonedDateTime.now(), None)
+    )
+
+    val getStatusesResponseData = Some(getStatus.Data(Some(consignmentStatus(Some(UUID.randomUUID()), Some("series-name"), validState))))
+    mockConsignmentStateClient(getStatusesResponseData)
+
+    val response =
+      createService()
+        .checkState(mockKeycloakToken, UUID.fromString(consignmentId), AssetProcessingType, InProgressValue)
+        .unsafeRunSync()
+
+    response shouldEqual Left(StateChangeException(s"AssetProcessing state change InProgress for $transferId not allowed"))
   }
 
   "'consignmentState'" should "return consignment state when consignment exists" in {

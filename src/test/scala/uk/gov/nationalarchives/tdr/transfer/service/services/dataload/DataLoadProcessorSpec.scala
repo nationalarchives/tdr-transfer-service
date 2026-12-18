@@ -2,14 +2,16 @@ package uk.gov.nationalarchives.tdr.transfer.service.services.dataload
 
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
-import graphql.codegen.GetConsignmentStatus.getConsignmentStatus.GetConsignment.ConsignmentStatuses
 import org.mockito.ArgumentCaptor
 import org.mockito.ArgumentMatchers.any
-import org.scalatest.prop.{TableDrivenPropertyChecks, TableFor10}
+import org.scalatest.prop.{TableDrivenPropertyChecks, TableFor2, TableFor7}
 import software.amazon.awssdk.services.sqs.model.SendMessageResponse
-import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.{ClientChecksType, StatusType, UploadType}
+import uk.gov.nationalarchives.tdr.common.utils.statecontrol.{StateChangeException, ValidStateChange}
+import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.{AssetProcessingType, StatusType, UploadType}
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusValues._
 import uk.gov.nationalarchives.tdr.keycloak.Token
+import uk.gov.nationalarchives.tdr.transfer.service.ApplicationConfig.ErrorMessagePatterns
+import uk.gov.nationalarchives.tdr.transfer.service.api.errors.TransferStateError
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.LoadModel.{LoadCompletion, LoadCompletionResponse, LoadError}
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.SourceSystem.SourceSystemEnum
 import uk.gov.nationalarchives.tdr.transfer.service.services.GraphQlApiService
@@ -18,11 +20,9 @@ import uk.gov.nationalarchives.tdr.transfer.service.services.notifications.Messa
 import uk.gov.nationalarchives.tdr.transfer.service.services.notifications.Messages.AggregateProcessingEvent
 import uk.gov.nationalarchives.tdr.transfer.service.{ApplicationConfig, BaseSpec}
 
-import java.time.{LocalDateTime, ZoneId, ZonedDateTime}
 import java.util.UUID
 
 class DataLoadProcessorSpec extends BaseSpec with TableDrivenPropertyChecks {
-  private val someDateTime: ZonedDateTime = ZonedDateTime.of(LocalDateTime.of(2022, 3, 10, 1, 0), ZoneId.systemDefault())
   val userId: UUID = UUID.randomUUID()
   val transferId: UUID = UUID.fromString("6e3b76c4-1745-4467-8ac5-b4dd736e1b3e")
   val mockKeycloakToken: Token = mock[Token]
@@ -36,83 +36,34 @@ class DataLoadProcessorSpec extends BaseSpec with TableDrivenPropertyChecks {
   val clientSideErrorsOnly = LoadCompletion(2, 2, Set(LoadError("client side error")))
   val allErrors = LoadCompletion(2, 1, Set(LoadError("client side error")))
 
-  private val correctTransferStatuses = List(
-    ConsignmentStatuses(UUID.randomUUID(), transferId, UploadType.id, InProgressValue.value, someDateTime, None),
-    ConsignmentStatuses(UUID.randomUUID(), transferId, ClientChecksType.id, InProgressValue.value, someDateTime, None)
-  )
-
-  private val incorrectUploadStatus = List(
-    ConsignmentStatuses(UUID.randomUUID(), transferId, UploadType.id, CompletedValue.value, someDateTime, None),
-    ConsignmentStatuses(UUID.randomUUID(), transferId, ClientChecksType.id, InProgressValue.value, someDateTime, None)
-  )
-
-  private val incorrectClientSideChecksStatus = List(
-    ConsignmentStatuses(UUID.randomUUID(), transferId, UploadType.id, InProgressValue.value, someDateTime, None),
-    ConsignmentStatuses(UUID.randomUUID(), transferId, ClientChecksType.id, CompletedWithIssuesValue.value, someDateTime, None)
-  )
-
-  private val incorrectTransferStatuses = List(
-    ConsignmentStatuses(UUID.randomUUID(), transferId, UploadType.id, CompletedValue.value, someDateTime, None),
-    ConsignmentStatuses(UUID.randomUUID(), transferId, ClientChecksType.id, CompletedWithIssuesValue.value, someDateTime, None)
-  )
-
   val successResponse = LoadCompletionResponse(transferId, success = true)
   val noSuccessResponse = LoadCompletionResponse(transferId, success = false)
 
-  val scenarios: TableFor10[String, List[ConsignmentStatuses], LoadCompletion, Boolean, LoadCompletionResponse, StatusValue, Int, Int, Int, Int] = Table(
+  val stateCorrectScenarios: TableFor7[String, LoadCompletion, Boolean, LoadCompletionResponse, Int, Int, Int] = Table(
     (
       "Scenario",
-      "Transfer State",
       "Load Completion Details",
       "Expected Data Load Errors",
       "Expected Load Completion Response",
-      "Updated Upload Status Value",
       "Expected Number of SNS Messages",
-      "Expected Number of Consignment State Calls",
-      "Expected Number of Update State Calls",
-      "Expected Number of Loaded Files"
+      "Expected Number of Loaded Files",
+      "Expected Number of Status Updates"
     ),
-    ("transfer state correct and no errors", correctTransferStatuses, noErrors, false, successResponse, CompletedValue, 1, 1, 1, 2),
-    ("transfer state correct with data load errors", correctTransferStatuses, dataLoadErrorsOnly, true, noSuccessResponse, FailedValue, 1, 1, 1, 1),
-    ("transfer state correct with client side errors", correctTransferStatuses, clientSideErrorsOnly, false, noSuccessResponse, FailedValue, 0, 1, 1, 1),
-    ("transfer state correct with client side and data load errors", correctTransferStatuses, allErrors, true, noSuccessResponse, FailedValue, 0, 1, 1, 1),
-    ("upload state not correct and no errors", incorrectUploadStatus, noErrors, true, noSuccessResponse, FailedValue, 1, 1, 0, 2),
-    ("upload state not correct with client side errors", incorrectUploadStatus, clientSideErrorsOnly, true, noSuccessResponse, FailedValue, 0, 1, 0, 1),
-    ("upload state not correct with data load errors", incorrectUploadStatus, dataLoadErrorsOnly, true, noSuccessResponse, FailedValue, 1, 1, 0, 1),
-    ("upload state not correct with client side errors and data load errors", incorrectUploadStatus, allErrors, true, noSuccessResponse, FailedValue, 0, 1, 0, 1),
-    ("client side checks state not in progress and no errors", incorrectClientSideChecksStatus, noErrors, true, noSuccessResponse, FailedValue, 1, 1, 0, 2),
-    ("client side checks state not in progress with client side errors", incorrectClientSideChecksStatus, clientSideErrorsOnly, true, noSuccessResponse, FailedValue, 0, 1, 0, 1),
-    ("client side checks state not in progress with data load errors", incorrectClientSideChecksStatus, dataLoadErrorsOnly, true, noSuccessResponse, FailedValue, 1, 1, 0, 1),
-    (
-      "client side checks state not in progress with client side and data load errors",
-      incorrectClientSideChecksStatus,
-      allErrors,
-      true,
-      noSuccessResponse,
-      FailedValue,
-      0,
-      1,
-      0,
-      1
-    ),
-    ("transfer state incorrect and no errors", incorrectTransferStatuses, noErrors, true, noSuccessResponse, FailedValue, 1, 1, 0, 2),
-    ("transfer state incorrect with data load errors", incorrectTransferStatuses, dataLoadErrorsOnly, true, noSuccessResponse, FailedValue, 1, 1, 0, 1),
-    ("transfer state incorrect with client side errors", incorrectTransferStatuses, clientSideErrorsOnly, true, noSuccessResponse, FailedValue, 0, 1, 0, 1),
-    ("transfer state incorrect with client side and data load errors", incorrectTransferStatuses, allErrors, true, noSuccessResponse, FailedValue, 0, 1, 0, 1)
+    ("transfer state correct and no errors", noErrors, false, successResponse, 1, 2, 0),
+    ("transfer state correct with data load errors", dataLoadErrorsOnly, true, noSuccessResponse, 1, 1, 0),
+    ("transfer state correct with client side errors", clientSideErrorsOnly, false, noSuccessResponse, 0, 1, 1),
+    ("transfer state correct with client side and data load errors", allErrors, true, noSuccessResponse, 0, 1, 1)
   )
 
-  forAll(scenarios) {
+  forAll(stateCorrectScenarios) {
     (
         scenario,
-        transferStatuses,
         loadCompletionDetails,
         expectedDataLoadErrors,
         expectedLoadResponse,
-        expectedUploadStatusValue,
         expectedNumberSnsMessages,
-        expectedNumberOfStateCalls,
-        expectedNumberOfUpdateStateCalls,
-        expectedNumberOfLoadedFiles
+        expectedNumberOfLoadedFiles,
+        expectedNumberOfStatusUpdate
     ) =>
       {
         "'trigger' function" should s"send correct aggregate processing SQS event message and return the correct result for $scenario" in {
@@ -128,8 +79,10 @@ class DataLoadProcessorSpec extends BaseSpec with TableDrivenPropertyChecks {
               sqsEffectWasRun.set(true)
               SendMessageResponse.builder().build()
             })
-          when(mockGraphQlApiService.consignmentState(mockKeycloakToken, transferId)).thenReturn(IO(transferStatuses))
-          when(mockGraphQlApiService.updateConsignmentStatus(mockKeycloakToken, transferId, UploadType, expectedUploadStatusValue)).thenReturn(IO(Some(1)))
+          when(mockGraphQlApiService.checkState(mockKeycloakToken, transferId, AssetProcessingType, InProgressValue))
+            .thenReturn(IO(Right(ValidStateChange())))
+          when(mockGraphQlApiService.updateConsignmentStatus(mockKeycloakToken, transferId, UploadType, FailedValue))
+            .thenReturn(IO(Some(1)))
 
           val processor = new DataLoadProcessor(mockMessageService, mockConfig, mockGraphQlApiService)
           val event = DataLoadProcessorEvent(SourceSystemEnum.SharePoint, transferId, Some(false), loadCompletionDetails)
@@ -142,9 +95,11 @@ class DataLoadProcessorSpec extends BaseSpec with TableDrivenPropertyChecks {
           result.map(_.transferId) shouldBe Right(expectedLoadResponse.transferId)
           result.map(_.success) shouldBe Right(expectedLoadResponse.success)
 
-          verify(mockMessageService, times(expectedNumberSnsMessages)).sendAggregateProcessingEventMessage(any[UUID], any[AggregateProcessingEvent])
-          verify(mockGraphQlApiService, times(expectedNumberOfStateCalls)).consignmentState(mockKeycloakToken, transferId)
-          verify(mockGraphQlApiService, times(expectedNumberOfUpdateStateCalls)).updateConsignmentStatus(any[Token], any[UUID], any[StatusType], any[StatusValue])
+          verify(mockMessageService, times(expectedNumberSnsMessages))
+            .sendAggregateProcessingEventMessage(any[UUID], any[AggregateProcessingEvent])
+          verify(mockGraphQlApiService, times(1)).checkState(any[Token], any[UUID], any[StatusType], any[StatusValue])
+          verify(mockGraphQlApiService, times(expectedNumberOfStatusUpdate))
+            .updateConsignmentStatus(any[Token], any[UUID], any[StatusType], any[StatusValue])
 
           if (expectedNumberSnsMessages > 0) {
             transferIdArgumentCaptor.getValue shouldBe transferId
@@ -158,6 +113,53 @@ class DataLoadProcessorSpec extends BaseSpec with TableDrivenPropertyChecks {
       }
   }
 
+  val stateIncorrectScenarios: TableFor2[String, LoadCompletion] = Table(
+    (
+      "Scenario",
+      "Load Completion Details"
+    ),
+    ("upload state not correct and no errors", noErrors),
+    ("upload state not correct with client side errors", clientSideErrorsOnly),
+    ("upload state not correct with data load errors", dataLoadErrorsOnly),
+    ("upload state not correct with client side errors and data load errors", allErrors)
+  )
+
+  forAll(stateIncorrectScenarios) {
+    (
+        scenario,
+        loadCompletionDetails
+    ) =>
+      {
+        "'trigger' function" should s"throw transfer state error when $scenario" in {
+          reset(mockGraphQlApiService)
+
+          val mockMessageService = mock[Messages]
+          val mockErrorMessagePatterns = mock[ErrorMessagePatterns]
+          mockResponses()
+          when(mockGraphQlApiService.checkState(mockKeycloakToken, transferId, AssetProcessingType, InProgressValue))
+            .thenReturn(IO(Left(StateChangeException("state change error"))))
+          when(mockConfig.errorMessagePatterns).thenReturn(mockErrorMessagePatterns)
+          when(mockErrorMessagePatterns.inCorrectUploadState).thenReturn("Incorrect Upload State")
+
+          val processor = new DataLoadProcessor(mockMessageService, mockConfig, mockGraphQlApiService)
+          val event = DataLoadProcessorEvent(SourceSystemEnum.SharePoint, transferId, Some(false), loadCompletionDetails)
+
+          val exception = intercept[TransferStateError] {
+            processor.result(DataLoadProcessorInput(event, mockKeycloakToken)).unsafeRunSync()
+          }
+
+          exception.message should equal(s"State incorrect for triggering asset processing: $transferId")
+
+          verify(mockMessageService, times(0))
+            .sendAggregateProcessingEventMessage(any[UUID], any[AggregateProcessingEvent])
+          verify(mockGraphQlApiService, times(1))
+            .checkState(any[Token], any[UUID], any[StatusType], any[StatusValue])
+          verify(mockGraphQlApiService, times(0))
+            .updateConsignmentStatus(any[Token], any[UUID], any[StatusType], any[StatusValue])
+        }
+      }
+  }
+
   "'trigger' function" should "send aggregate processing SQS event message and return the correct result when ignore site name" in {
     val mockMessageService = mock[Messages]
     val transferIdArgumentCaptor: ArgumentCaptor[UUID] = ArgumentCaptor.forClass(classOf[UUID])
@@ -167,8 +169,8 @@ class DataLoadProcessorSpec extends BaseSpec with TableDrivenPropertyChecks {
 
     when(mockMessageService.sendAggregateProcessingEventMessage(transferIdArgumentCaptor.capture(), eventArgumentCaptor.capture()))
       .thenReturn(IO(SendMessageResponse.builder().build()))
-    when(mockGraphQlApiService.consignmentState(mockKeycloakToken, transferId)).thenReturn(IO(correctTransferStatuses))
-    when(mockGraphQlApiService.updateConsignmentStatus(mockKeycloakToken, transferId, UploadType, CompletedValue)).thenReturn(IO(Some(1)))
+    when(mockGraphQlApiService.checkState(mockKeycloakToken, transferId, AssetProcessingType, InProgressValue))
+      .thenReturn(IO(Right(ValidStateChange())))
 
     val processor = new DataLoadProcessor(mockMessageService, mockConfig, mockGraphQlApiService)
     val event = DataLoadProcessorEvent(SourceSystemEnum.SharePoint, transferId, Some(false), noErrors)
