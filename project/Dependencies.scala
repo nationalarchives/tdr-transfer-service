@@ -7,7 +7,7 @@ object Dependencies {
   private val pureConfigVersion = "0.17.12"
   private val tapirVersion = "1.14.5"
   private val awsUtilsVersion = "0.1.345"
-  private val tdrUtilsVersion = "0.0.63"
+  private val tdrUtilsVersion = "0.2.0"
 
   lazy val authUtils = "uk.gov.nationalarchives" %% "tdr-auth-utils" % "0.0.312"
 
