@@ -14,12 +14,14 @@ import org.mockito.ArgumentMatchers.any
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.prop.{TableDrivenPropertyChecks, TableFor2}
 import org.typelevel.ci.CIString
+import software.amazon.awssdk.services.sqs.model.SendMessageResponse
+import uk.gov.nationalarchives.aws.utils.sqs.SQSUtils
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.{SeriesType, UploadType}
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusValues.CompletedValue
 import uk.gov.nationalarchives.tdr.schema.generated.ExcludedFilenames
 import uk.gov.nationalarchives.tdr.transfer.service.ApplicationConfig
 import uk.gov.nationalarchives.tdr.transfer.service.TestUtils.{invalidToken, transferServiceUserId, userId, validClientToken, validUserToken}
-import uk.gov.nationalarchives.tdr.transfer.service.TransportLayerSecurity
+import uk.gov.nationalarchives.tdr.transfer.service.{ApplicationConfig, TransportLayerSecurity}
 import uk.gov.nationalarchives.tdr.transfer.service.api.auth.Authorisation
 import uk.gov.nationalarchives.tdr.transfer.service.api.auth.Authorisation.AuthorisationInput
 import uk.gov.nationalarchives.tdr.transfer.service.api.controllers.{LoadController, TransferErrorsController, TransferManagementController}
@@ -28,12 +30,13 @@ import uk.gov.nationalarchives.tdr.transfer.service.api.model.Common.TransferFun
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.LoadModel._
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.SourceSystem.SourceSystemEnum
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.TransferErrorResultsModel.TransferErrorsResults
-import uk.gov.nationalarchives.tdr.transfer.service.services.ExternalServicesSpec
+import uk.gov.nationalarchives.tdr.transfer.service.services.{ExternalServicesSpec, GraphQlApiService}
 import uk.gov.nationalarchives.tdr.transfer.service.services.dataload.{DataLoadConfiguration, DataLoadInitiation, DataLoadProcessor}
 import uk.gov.nationalarchives.tdr.transfer.service.services.errors.TransferErrors
 import uk.gov.nationalarchives.tdr.transfer.service.services.errors.TransferErrors.TransferErrorsInput
 import uk.gov.nationalarchives.tdr.transfer.service.services.management.TransferManagement
 import uk.gov.nationalarchives.tdr.transfer.service.services.management.TransferManagement.TransferManagementInput
+import uk.gov.nationalarchives.tdr.transfer.service.services.notifications.Messages
 
 import java.io.IOException
 import java.net.URI
@@ -532,15 +535,26 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
 
       s"'load/$source/complete' endpoint" should "return 200 with correct authorisation header" in {
         graphqlOkJson(UUID.fromString(transferId))
-        val loadCompletionBody = LoadCompletion(3, 3, Set(LoadError("There was an error"))).asJson
+        val sqs = mock[SQSUtils]
+        when(sqs.send(any[String], any[String], any[Option[String]]))
+          .thenReturn(SendMessageResponse.builder().messageId("test-message-id").build())
+
+        val config = ApplicationConfig.appConfig
+        val messages = new Messages(sqs, config.sqs)
+        val processor = new DataLoadProcessor(messages, config, GraphQlApiService.service)
+        val controller = new LoadController(
+          DataLoadConfiguration(),
+          DataLoadInitiation(),
+          processor,
+          Authorisation()
+        )
+
+        val loadCompletionBody = LoadCompletion(3, 3, Set()).asJson
         val validToken = validUserToken()
         val bearer = CIString("Authorization")
         val authHeader = Header.Raw.apply(bearer, s"$validToken")
         val fakeHeaders = Headers.apply(authHeader)
-        val response = LoadController
-          .apply()
-          .completeLoadRoute
-          .orNotFound
+        val response = controller.completeLoadRoute.orNotFound
           .run(
             Request(method = Method.POST, uri = uri, headers = fakeHeaders).withEntity(loadCompletionBody)
           )
@@ -548,7 +562,7 @@ class TransferServiceServerSpec extends ExternalServicesSpec with Matchers with 
 
         response.status shouldBe Status.Ok
         checkValidResponseHeaders(response.headers)
-        response.as[String].unsafeRunSync() shouldEqual "{\"transferId\":\"6e3b76c4-1745-4467-8ac5-b4dd736e1b3e\",\"success\":false}"
+        response.as[String].unsafeRunSync() shouldEqual "{\"transferId\":\"6e3b76c4-1745-4467-8ac5-b4dd736e1b3e\",\"success\":true}"
       }
 
       s"'load/$source/complete' endpoint" should "return 401 response with incorrect authorisation header" in {

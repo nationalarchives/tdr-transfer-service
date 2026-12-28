@@ -1,24 +1,21 @@
 package uk.gov.nationalarchives.tdr.transfer.service.services.dataload
 
 import cats.effect.IO
-import cats.implicits.catsSyntaxApplicativeByName
-import graphql.codegen.GetConsignmentStatus.getConsignmentStatus.GetConsignment.ConsignmentStatuses
 import org.typelevel.log4cats.SelfAwareStructuredLogger
 import org.typelevel.log4cats.slf4j.Slf4jLogger
 import software.amazon.awssdk.services.sqs.model.SendMessageResponse
-import uk.gov.nationalarchives.tdr.common.utils.statecontrol.{CurrentState, TransferState}
-import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.{ClientChecksType, UploadType}
-import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusValues.{CompletedValue, FailedValue, InProgressValue, StatusValue}
+import uk.gov.nationalarchives.tdr.common.utils.objectkeycontext.ObjectCategories.{Metadata, Records}
+import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.{AssetProcessingType, UploadType}
+import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusValues.{FailedValue, InProgressValue}
 import uk.gov.nationalarchives.tdr.keycloak.Token
 import uk.gov.nationalarchives.tdr.transfer.service.ApplicationConfig
-import uk.gov.nationalarchives.tdr.transfer.service.api.errors.BackendError
+import uk.gov.nationalarchives.tdr.transfer.service.api.errors.{BackendError, TransferStateError}
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.LoadModel.{LoadCompletion, LoadCompletionResponse}
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.SourceSystem.SourceSystemEnum.SourceSystem
-import uk.gov.nationalarchives.tdr.transfer.service.services.{BaseService, GraphQlApiService}
-import uk.gov.nationalarchives.tdr.transfer.service.services.dataload.DataLoadProcessor.{DataLoadProcessorEvent, DataLoadProcessorInput}
+import uk.gov.nationalarchives.tdr.transfer.service.services.dataload.DataLoadProcessor.DataLoadProcessorInput
 import uk.gov.nationalarchives.tdr.transfer.service.services.notifications.Messages
 import uk.gov.nationalarchives.tdr.transfer.service.services.notifications.Messages.AggregateProcessingEvent
-import uk.gov.nationalarchives.tdr.common.utils.objectkeycontext.ObjectCategories.{Records, Metadata}
+import uk.gov.nationalarchives.tdr.transfer.service.services.{BaseService, GraphQlApiService}
 
 import java.util.UUID
 
@@ -47,45 +44,49 @@ class DataLoadProcessor(messageService: Messages, appConfig: ApplicationConfig.C
     messageService.sendAggregateProcessingEventMessage(transferId, eventMessage)
   }
 
-  private def isStateCorrect(transferId: UUID, statuses: List[ConsignmentStatuses], statusValue: StatusValue): IO[Boolean] = {
-    TransferState
-      .apply(UploadType)
-      .checkStateChange(statusValue, CurrentState(transferId, statuses))
-      .fold(
-        err => logger.warn(s"State change rejected for transfer $transferId: $err").as(false),
-        _ => IO.pure(statuses.find(_.statusType == ClientChecksType.id).exists(_.value == InProgressValue.value))
-      )
-  }
-
   def result(input: DataLoadProcessorInput): IO[Either[BackendError, LoadCompletionResponse]] = {
     val event = input.event
     val token = input.token
     val transferId = event.transferId
+    val loadCompletionDetails = event.loadCompletionDetails
+    val dataLoadErrors = hasDataLoadErrors(loadCompletionDetails)
+
     for {
-      statuses <- graphQlApiService.consignmentState(token, transferId)
-      loadCompletionDetails = event.loadCompletionDetails
       clientSideErrors <- hasClientSideErrors(transferId, loadCompletionDetails)
-      dataLoadErrors = hasDataLoadErrors(loadCompletionDetails)
-      uploadStatus =
-        if (!dataLoadErrors && !clientSideErrors) { CompletedValue }
-        else FailedValue
-      stateCorrect <- isStateCorrect(transferId, statuses, uploadStatus)
-      loadSuccess = stateCorrect && !dataLoadErrors && !clientSideErrors
-      loadCompletionResponse = LoadCompletionResponse(transferId, loadSuccess)
-      _ <- if (stateCorrect) graphQlApiService.updateConsignmentStatus(token, transferId, UploadType, uploadStatus) else IO.unit
-      _ <- sendProcessMessage(transferId, token, event.source, loadSuccess, loadCompletionDetails.loadedNumberFiles)
-        .unlessA(clientSideErrors)
-    } yield Right(loadCompletionResponse)
+      loadSuccess = !dataLoadErrors && !clientSideErrors
+      canTriggerProcessing <- graphQlApiService.checkState(token, transferId, AssetProcessingType, InProgressValue)
+      result <- canTriggerProcessing match {
+        case Left(err) =>
+          logger
+            .error(err.message)
+            .flatMap { _ =>
+              IO.raiseError[Either[BackendError, LoadCompletionResponse]](
+                TransferStateError(s"State incorrect for triggering asset processing: $transferId")
+              )
+            }
+        case Right(_) =>
+          val action =
+            if (clientSideErrors)
+              graphQlApiService.updateConsignmentStatus(token, transferId, UploadType, FailedValue).void
+            else
+              sendProcessMessage(transferId, token, event.source, loadSuccess, loadCompletionDetails.loadedNumberFiles).void
+          action.as[Either[BackendError, LoadCompletionResponse]](
+            Right(LoadCompletionResponse(transferId, loadSuccess))
+          )
+      }
+    } yield result
   }
 
-  private def hasClientSideErrors(transferId: UUID, loadCompletionDetails: LoadCompletion): IO[Boolean] = {
-    val clientSideErrors = loadCompletionDetails.loadErrors
-    if (clientSideErrors.nonEmpty) {
+  private def hasClientSideErrors(
+      transferId: UUID,
+      details: LoadCompletion
+  ): IO[Boolean] =
+    if (details.loadErrors.nonEmpty)
       logger
-        .info(s"Client side data load error(s) for transfer $transferId: ${clientSideErrors.mkString("; ").trim}")
+        .info(s"Client side data load error(s) for transfer $transferId: ${details.loadErrors.mkString("; ").trim}")
         .as(true)
-    } else IO.pure(false)
-  }
+    else
+      IO.pure(false)
 
   private def hasDataLoadErrors(loadCompletionDetails: LoadCompletion): Boolean = {
     (loadCompletionDetails.expectedNumberFiles != loadCompletionDetails.loadedNumberFiles) || loadCompletionDetails.loadedNumberFiles < 1

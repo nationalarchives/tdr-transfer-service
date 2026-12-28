@@ -17,15 +17,15 @@ import graphql.codegen.StartUpload.{startUpload => su}
 import graphql.codegen.UpdateConsignmentStatus.{updateConsignmentStatus => ucs}
 import graphql.codegen.types._
 import graphql.codegen.{AddConsignment, GetConsignmentSummary}
+import org.typelevel.log4cats.SelfAwareStructuredLogger
+import org.typelevel.log4cats.slf4j.Slf4jLogger
 import sttp.client3.{HttpURLConnectionBackend, Identity, SttpBackend}
-import sttp.model.StatusCode
 import uk.gov.nationalarchives.tdr.GraphQLClient
+import uk.gov.nationalarchives.tdr.common.utils.statecontrol.{CurrentState, StateChangeException, TransferState, ValidStateChange}
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusTypes.StatusType
 import uk.gov.nationalarchives.tdr.common.utils.statuses.StatusValues.StatusValue
 import uk.gov.nationalarchives.tdr.keycloak.Token
-import uk.gov.nationalarchives.tdr.error.{HttpException, NotAuthorisedError}
 import uk.gov.nationalarchives.tdr.transfer.service.ApplicationConfig.appConfig
-import uk.gov.nationalarchives.tdr.transfer.service.api.errors.AuthorisationError
 import uk.gov.nationalarchives.tdr.transfer.service.api.model.SourceSystem.SourceSystemEnum.SourceSystem
 import uk.gov.nationalarchives.tdr.transfer.service.services.GraphQlApiService.consignmentsPaginationLimit
 
@@ -44,7 +44,8 @@ class GraphQlApiService(
     getConsignmentsClient: GraphQLClient[gcs.Data, gcs.Variables],
     getConsignmentForExportClient: GraphQLClient[exportQuery.Data, exportQuery.Variables]
 )(implicit
-    backend: SttpBackend[Identity, Any]
+    backend: SttpBackend[Identity, Any],
+    logger: SelfAwareStructuredLogger[IO]
 ) {
   private def blockingFutureToIO[T](future: => Future[T]): IO[T] =
     IO.blocking(future).flatMap(result => IO.fromFuture(IO.pure(result)))
@@ -118,6 +119,17 @@ class GraphQlApiService(
     } yield addConsignmentData.addConsignment
   }
 
+  def checkState(
+      token: Token,
+      transferId: UUID,
+      statusType: StatusType,
+      statusValue: StatusValue
+  ): IO[Either[StateChangeException, ValidStateChange]] =
+    consignmentState(token, transferId).map { statuses =>
+      TransferState(statusType)
+        .checkStateChange(statusValue, CurrentState(transferId, statuses))
+    }
+
   def startUpload(token: Token, consignmentId: UUID, parentFolder: Option[String] = None, includeTopLevelFolder: Option[Boolean] = None): IO[String] = {
     for {
       result <- blockingFutureToIO(
@@ -143,6 +155,7 @@ class GraphQlApiService(
 
 object GraphQlApiService {
   implicit val backend: SttpBackend[Identity, Any] = HttpURLConnectionBackend()
+  implicit def logger: SelfAwareStructuredLogger[IO] = Slf4jLogger.getLogger[IO]
   private val apiConfig = appConfig.consignmentApi
   private val apiUrl = apiConfig.url
   private val consignmentsPaginationLimit = apiConfig.consignmentsPaginationLimit
@@ -169,7 +182,7 @@ object GraphQlApiService {
       updateConsignmentStatusClient: GraphQLClient[ucs.Data, ucs.Variables],
       getConsignmentsClient: GraphQLClient[gcs.Data, gcs.Variables],
       getConsignmentForExportClient: GraphQLClient[exportQuery.Data, exportQuery.Variables]
-  )(implicit backend: SttpBackend[Identity, Any]) =
+  )(implicit backend: SttpBackend[Identity, Any], logger: SelfAwareStructuredLogger[IO]) =
     new GraphQlApiService(
       addConsignmentClient,
       consignmentMetadataClient,
